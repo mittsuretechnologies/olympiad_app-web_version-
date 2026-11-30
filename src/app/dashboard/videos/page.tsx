@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode, type SyntheticEvent } from 'react';
 import useSWR from 'swr';
 import { fetcher, getDashboardToken } from '@/lib/swr';
 import {
@@ -348,6 +348,13 @@ export default function VideoModerationPage() {
 
   // ── Modals ────────────────────────────────────────────────────────────────
   const [previewVideo, setPreviewVideo] = useState<Video | null>(null);
+  // Moderators must watch a video through once (no skipping ahead) before they
+  // can approve it. Admins are exempt. Tracked for this page session only.
+  const [mustWatch] = useState(isModerator);
+  const [watchedIds, setWatchedIds] = useState<Set<string>>(() => new Set());
+  const [watchPct, setWatchPct] = useState(0);
+  const maxWatchedRef = useRef(0);
+  const hasWatched = (id: string) => !mustWatch || watchedIds.has(id);
   const [editedCat,    setEditedCat]    = useState<string>('');
   const [editedSubCat, setEditedSubCat] = useState<string>('');
   // Backfilling quality on approved videos that predate the quality feature
@@ -499,6 +506,8 @@ export default function VideoModerationPage() {
 
   const openPreview = async (video: Video) => {
     if (!(await claimVideo(video))) return;
+    maxWatchedRef.current = 0;
+    setWatchPct(0);
     setPreviewVideo(video);
     setEditedSubCat(video.subCategory || '');
     setEditedCat(normalizeCat(video, managedCategories));
@@ -771,13 +780,18 @@ export default function VideoModerationPage() {
   };
 
   const openApproveModal = async (video: Video, subCategoryOverride?: string, categoryOverride?: string) => {
+    // Not watched yet: open the player instead, so the moderator watches it first.
+    if (!hasWatched(video.id)) {
+      if (previewVideo?.id !== video.id) await openPreview(video);
+      return;
+    }
     if (!(await claimVideo(video))) return;
     setApproveQuality(null);
     setApproveModal({ video, subCategoryOverride, categoryOverride });
   };
 
   const confirmApprove = async () => {
-    if (!approveModal || !approveQuality) return;
+    if (!approveModal || !approveQuality || !hasWatched(approveModal.video.id)) return;
     await approve(approveModal.video, approveQuality, approveModal.subCategoryOverride, approveModal.categoryOverride);
     setApproveModal(null);
     setApproveQuality(null);
@@ -1355,8 +1369,10 @@ export default function VideoModerationPage() {
                         <>
                           {/* No subcategory editor on the card grid, so no override — just quality. */}
                           <button onClick={() => openApproveModal(video)} disabled={busy || !!lockedBy}
+                            title={hasWatched(video.id) ? undefined : 'Watch the full video once before approving'}
                             className="flex-1 flex items-center justify-center gap-1 py-2 bg-green-600 hover:bg-green-700 text-white rounded-xl text-[11px] font-black transition-colors disabled:opacity-40">
-                            {busy ? <Clock size={11} className="animate-spin" /> : <CheckCircle size={11} />} Approve
+                            {busy ? <Clock size={11} className="animate-spin" /> : hasWatched(video.id) ? <CheckCircle size={11} /> : <Play size={11} />}
+                            {hasWatched(video.id) ? 'Approve' : 'Watch & Approve'}
                           </button>
                           <button onClick={() => openRejectModal(video)} disabled={busy || !!lockedBy}
                             className="flex-1 flex items-center justify-center gap-1 py-2 bg-red-500 hover:bg-red-600 text-white rounded-xl text-[11px] font-black transition-colors disabled:opacity-40">
@@ -1450,7 +1466,35 @@ export default function VideoModerationPage() {
             {/* Video */}
             <div className="bg-black flex items-center justify-center shrink-0 h-[36dvh] md:h-auto md:w-[44%]">
               <video key={v.id} src={v.videoUrl} controls autoPlay controlsList="nodownload" disablePictureInPicture
-                onContextMenu={e => e.preventDefault()} className="w-full h-full object-contain" />
+                onContextMenu={e => e.preventDefault()} className="w-full h-full object-contain"
+                {...(mustWatch && !watchedIds.has(v.id) ? {
+                  // Only continuous playback counts: a jump ahead of the furthest
+                  // point watched is pulled back, and speed is capped at 2x.
+                  onTimeUpdate: (e: SyntheticEvent<HTMLVideoElement>) => {
+                    const el = e.currentTarget;
+                    if (el.currentTime <= maxWatchedRef.current + 1.5) {
+                      maxWatchedRef.current = Math.max(maxWatchedRef.current, el.currentTime);
+                    }
+                    if (el.duration > 0) {
+                      const pct = Math.min(100, Math.floor((maxWatchedRef.current / el.duration) * 100));
+                      setWatchPct(p => (p === pct ? p : pct));
+                    }
+                  },
+                  onSeeking: (e: SyntheticEvent<HTMLVideoElement>) => {
+                    const el = e.currentTarget;
+                    if (el.currentTime > maxWatchedRef.current + 1.5) el.currentTime = maxWatchedRef.current;
+                  },
+                  onRateChange: (e: SyntheticEvent<HTMLVideoElement>) => {
+                    if (e.currentTarget.playbackRate > 2) e.currentTarget.playbackRate = 2;
+                  },
+                  onEnded: (e: SyntheticEvent<HTMLVideoElement>) => {
+                    const el = e.currentTarget;
+                    if (el.duration > 0 && maxWatchedRef.current >= el.duration - 1.5) {
+                      setWatchPct(100);
+                      setWatchedIds(prev => new Set(prev).add(v.id));
+                    }
+                  },
+                } : {})} />
             </div>
 
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -1775,9 +1819,12 @@ export default function VideoModerationPage() {
                       // Compared with the dropdown's starting value, so an untouched
                       // legacy name ("Cat A") isn't sent as a change.
                       editedCat !== normalizeCat(v, managedCategories) ? editedCat : undefined,
-                    )} disabled={busy}
+                    )} disabled={busy || !hasWatched(v.id)}
+                    title={hasWatched(v.id) ? undefined : 'Watch the full video once (no skipping) to approve'}
                     className={btnPrimary('green')}>
-                    <CheckCircle size={14} strokeWidth={2.25} /> Approve
+                    {hasWatched(v.id)
+                      ? <><CheckCircle size={14} strokeWidth={2.25} /> Approve</>
+                      : <><Play size={14} strokeWidth={2.25} /> Watched {watchPct}%</>}
                   </button>
                 )}
                 {showSave && (
