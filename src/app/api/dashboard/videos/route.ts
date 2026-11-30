@@ -665,7 +665,10 @@ export async function POST(request: Request) {
 
     // An explicit main category from the moderator is authoritative; only fall
     // back to the video's existing one when they didn't change it.
-    const targetSlot = status === 'APPROVED' && before.isEvaluation && (subCategoryChanged || categoryChanged)
+    // SUPERADMIN is exempt from the 1-per-category slot lock (Moderators and
+    // Master Admins still get it), so no targetSlot → no slot check for them.
+    const skipSlotLock = payload!.role === 'SUPERADMIN';
+    const targetSlot = !skipSlotLock && status === 'APPROVED' && before.isEvaluation && (subCategoryChanged || categoryChanged)
       ? resolveSlot(
           categories,
           categoryChanged ? newCategory : before.category,
