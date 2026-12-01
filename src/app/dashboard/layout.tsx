@@ -256,6 +256,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'View / Edit Schools', href: '/dashboard/schools', icon: Eye, key: 'schools.view' },
     { name: 'Attendance Reports', href: '/dashboard/schools/attendance', icon: ClipboardCheck, key: 'schools.attendance' },
     { name: 'Exam Date Requests', href: '/dashboard/schools/exam-date-requests', icon: CalendarClock, key: 'schools.examDateRequests' },
+    { name: 'Sheet Received Dates', href: '/dashboard/schools/sheet-received-dates', icon: FileSpreadsheet, key: 'schools.sheetReceivedDates' },
     // { name: 'Paper Dispatch', href: '/dashboard/schools/paper-dispatch', icon: PackageCheck, key: 'schools.paperDispatch' },
     // { name: 'Answer Sheet Received', href: '/dashboard/schools/answer-sheet-dispatch', icon: FileCheck2, key: 'schools.answerSheetDispatch' },
   ];

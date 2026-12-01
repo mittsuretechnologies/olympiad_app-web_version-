@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { computeOlympiadSlots } from '@/lib/olympiadSlots';
 import { loadCategoriesSafe } from '@/lib/uploadCategories';
 import { getJwtSecret } from '@/lib/jwt-secret';
+import { olympiadClosedMessage, olympiadEntryStatus } from '@/lib/olympiadEntryClose';
 
 const JWT_SECRET = getJwtSecret();
 
@@ -67,6 +68,7 @@ export async function GET(request: Request) {
     let district:   string | null = null;
     let classCode:  string | null = null;
     let className:  string | null = null;
+    let entry = olympiadEntryStatus(null);
 
     if (user?.olympiadId) {
       const allocation = await prisma.olympiadIdAllocation.findUnique({
@@ -74,7 +76,7 @@ export async function GET(request: Request) {
         select: {
           classCode: true,
           className: true,
-          school: { select: { name: true, state: true, district: true } },
+          school: { select: { name: true, state: true, district: true, sheetReceivedDate: true } },
         },
       });
       schoolName = allocation?.school?.name     ?? null;
@@ -82,6 +84,7 @@ export async function GET(request: Request) {
       district   = allocation?.school?.district ?? null;
       classCode  = allocation?.classCode        ?? null;
       className  = allocation?.className        ?? null;
+      entry      = olympiadEntryStatus(allocation?.school?.sheetReceivedDate);
     }
 
     return NextResponse.json({
@@ -97,6 +100,12 @@ export async function GET(request: Request) {
       district,
       classCode,
       className,
+      // Olympiad entries closed for this student's school (answer sheets
+      // received + 10 days) — the app should hide the Olympiad upload. The
+      // upload itself is refused server-side either way.
+      olympiadClosed: entry.closed,
+      olympiadLastDay: entry.lastDay,
+      olympiadClosedMessage: entry.closed ? olympiadClosedMessage(entry) : null,
     });
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });

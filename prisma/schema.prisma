@@ -69,6 +69,11 @@ model School {
   stateCode     String?
   isActive      Boolean                @default(true)
   examDate      DateTime?
+  // When the dispatch department received this school's exam answer sheets
+  // (dashboard → Schools → Sheet Received Dates). Olympiad video uploads for
+  // the school's students stop after this date + 10 days — lib/olympiadEntryClose.ts.
+  // Column from prisma/manual-migrations/2026-11-30-school-sheet-received-date.sql.
+  sheetReceivedDate DateTime?
   // Set once the school clicks "Confirm & Send" on the attendance page — freezes
   // that exam's attendance (see Attendance model) and surfaces the report to SuperAdmin.
   attendanceSubmittedAt DateTime?
