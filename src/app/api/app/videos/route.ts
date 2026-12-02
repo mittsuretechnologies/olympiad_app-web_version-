@@ -17,6 +17,9 @@ import { STATE_STAGE, checkStateUpload, isStateCategoryName, stateCategory } fro
 
 const JWT_SECRET = getJwtSecret();
 
+// Per-user data: always run on request, never served from Next's cache.
+export const dynamic = 'force-dynamic';
+
 function getAppUserFromToken(request: Request) {
   const authHeader = request.headers.get('Authorization');
   if (!authHeader?.startsWith('Bearer ')) return null;
@@ -305,8 +308,12 @@ export async function GET(request: Request) {
         : {}),
     }));
 
-    return NextResponse.json(normalized);
+    // The user's own, constantly changing list (a fresh upload must show at
+    // once): never stored by CloudFront or the phone's HTTP cache. Without a
+    // Cache-Control header an older copy could be served, so a new upload only
+    // appeared in the Profile "Status" tab after several refreshes.
+    return NextResponse.json(normalized, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }
