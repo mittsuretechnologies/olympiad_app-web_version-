@@ -3,6 +3,8 @@
 import { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '@/lib/swr';
+import { ACCOUNT_KINDS, ACCOUNT_KIND_LABEL, type AccountKind } from '@/lib/account-kind';
+import AccountBadge from '@/components/AccountBadge';
 import {
   Clock, Loader2, Search, Download, Users, GraduationCap,
   Smartphone, Filter, X, School, Timer, Activity, TrendingUp, MapPin,
@@ -14,9 +16,8 @@ import {
 interface ActivityRow {
   id: string;
   type: 'STUDENT' | 'APP_USER';
-  // Olympiad = enrolled through a school (a Student row, or an AppUser that
-  // carries an olympiadId). General = signed up on the app independently.
-  accountKind: 'OLYMPIAD' | 'GENERAL';
+  // The four account types — see lib/account-kind.
+  accountKind: AccountKind;
   name: string;
   identifier: string | null;
   contact: string | null;
@@ -181,8 +182,7 @@ export default function StudentActivityPage() {
 
   const filtered = useMemo(() => {
     const list = rows.filter(r => {
-      if (filterType === 'Olympiad User' && r.accountKind !== 'OLYMPIAD') return false;
-      if (filterType === 'General User'  && r.accountKind !== 'GENERAL')  return false;
+      if (filterType !== 'All' && ACCOUNT_KIND_LABEL[r.accountKind] !== filterType) return false;
       if (filterActivity === 'Logged in last 24 hours' && !isRecentlyActive(r.lastLoginAt)) return false;
       if (filterActivity === 'Never logged in' && r.lastLoginAt) return false;
       if (filterActivity === 'Used app in selected dates' &&!(r.type === 'APP_USER' && usageByUser.has(r.id))) return false;
@@ -213,6 +213,8 @@ export default function StudentActivityPage() {
 
   const olympiadCount = filtered.filter(r => r.accountKind === 'OLYMPIAD').length;
   const generalCount  = filtered.filter(r => r.accountKind === 'GENERAL').length;
+  const olympiadSchoolCount = filtered.filter(r => r.accountKind === 'OLYMPIAD_SCHOOL').length;
+  const generalSchoolCount  = filtered.filter(r => r.accountKind === 'GENERAL_SCHOOL').length;
   const activeNowCount = filtered.filter(r => isRecentlyActive(r.lastLoginAt)).length;
 
   // ── Usage summaries ──
@@ -260,7 +262,7 @@ export default function StudentActivityPage() {
       const u = usageOf(r);
       return [
         i + 1, r.name,
-        r.accountKind === 'OLYMPIAD' ? 'Olympiad User' : 'General User',
+        ACCOUNT_KIND_LABEL[r.accountKind],
         r.type === 'STUDENT' ? 'Student' : 'App User',
         r.identifier || '-', r.contact || '-', r.schoolName || '-', r.city || '-', r.state || '-',
         absoluteTime(r.lastLoginAt) ?? 'Never',
@@ -521,7 +523,7 @@ export default function StudentActivityPage() {
           <div className="space-y-1">
             <label className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Account Type</label>
             <select value={filterType} onChange={e => setFilterType(e.target.value)} className={sel}>
-              <option>All</option><option>Olympiad User</option><option>General User</option>
+              <option>All</option>{ACCOUNT_KINDS.map(k => <option key={k}>{ACCOUNT_KIND_LABEL[k]}</option>)}
             </select>
           </div>
           <div className="space-y-1">
@@ -549,7 +551,7 @@ export default function StudentActivityPage() {
       </div>
 
       {/* Stats */}
-      <div className="flex items-stretch border border-gray-200 bg-white divide-x divide-gray-200">
+      <div className="flex flex-wrap items-stretch border border-gray-200 bg-white divide-x divide-gray-200">
         <div className="flex items-center gap-3 px-6 py-3">
           <Users size={17} className="text-[#004f9f]" />
           <span className="text-2xl font-bold text-[#004f9f]">{filtered.length}</span>
@@ -564,6 +566,16 @@ export default function StudentActivityPage() {
           <Smartphone size={17} className="text-blue-600" />
           <span className="text-2xl font-bold text-blue-700">{generalCount}</span>
           <span className="text-sm text-gray-400">General Users</span>
+        </div>
+        <div className="flex items-center gap-3 px-6 py-3">
+          <School size={17} className="text-purple-600" />
+          <span className="text-2xl font-bold text-purple-700">{olympiadSchoolCount}</span>
+          <span className="text-sm text-gray-400">Olympiad Schools</span>
+        </div>
+        <div className="flex items-center gap-3 px-6 py-3">
+          <School size={17} className="text-teal-600" />
+          <span className="text-2xl font-bold text-teal-700">{generalSchoolCount}</span>
+          <span className="text-sm text-gray-400">General Schools</span>
         </div>
         <div className="flex items-center gap-3 px-6 py-3">
           <Clock size={17} className="text-green-600" />
@@ -614,10 +626,7 @@ export default function StudentActivityPage() {
                   <tr key={`${r.type}-${r.id}`} className={`border-b border-gray-100 hover:bg-blue-50/30 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/40'}`}>
                     <td className="px-4 py-2.5 text-gray-400 text-xs">{idx + 1}</td>
                     <td className="px-4 py-2.5">
-                      {r.accountKind === 'OLYMPIAD'
-                        ? <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5"><GraduationCap size={10} />Olympiad</span>
-                        : <span className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5"><Smartphone size={10} />General</span>
-                      }
+                      <AccountBadge kind={r.accountKind} />
                       {/* An Olympiad account exists twice over: the school's
                           Student record and the student's own app login. The
                           sub-label keeps those distinguishable now that the
