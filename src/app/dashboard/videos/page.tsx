@@ -55,6 +55,8 @@ interface Video {
     /** School account linked to a School row (Olympiad school); else General school. */
     isOlympiadSchool?: boolean;
     school: { name: string; city: string; district: string; state: string } | null;
+    /** Set when this is a school's own app account (its video is the school's own). */
+    schoolAccount?: { name: string; kind: 'GENERAL' | 'OLYMPIAD'; district: string | null; state: string | null } | null;
   } | null;
   student: {
     name: string;
@@ -63,6 +65,11 @@ interface Video {
       school: { name: string; city: string; district: string; state: string };
     };
   } | null;
+}
+
+/** Who to name on a video: the student, else a school account's school name, else the username. */
+function uploaderName(v: Pick<Video, 'student' | 'appUser'>): string | null {
+  return v.student?.name ?? v.appUser?.assignedName ?? v.appUser?.schoolAccount?.name ?? v.appUser?.userId ?? null;
 }
 
 // A video is a student's when it carries an Olympiad ID: either a Student row, or
@@ -435,6 +442,7 @@ export default function VideoModerationPage() {
       v.student?.olympiadCode?.toLowerCase().includes(q) ||
       v.student?.allocation?.school?.name?.toLowerCase().includes(q) ||
       v.appUser?.userId?.toLowerCase().includes(q) ||
+      v.appUser?.schoolAccount?.name?.toLowerCase().includes(q) ||
       v.appUser?.olympiadId?.toLowerCase().includes(q) ||
       v.appUser?.school?.name?.toLowerCase().includes(q) ||
       v.subCategory?.toLowerCase().includes(q) ||
@@ -1311,16 +1319,25 @@ export default function VideoModerationPage() {
                         <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-black shrink-0 ${
                           isStudent ? 'bg-amber-100 text-amber-700' : 'bg-blue-100 text-blue-600'
                         }`}>
-                          {(video.student?.name || video.appUser?.assignedName || video.appUser?.userId || '?')[0]?.toUpperCase()}
+                          {(uploaderName(video) || '?')[0]?.toUpperCase()}
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="text-[11px] font-black text-[#004f9f] truncate">
-                            {video.student?.name ?? video.appUser?.assignedName ?? video.appUser?.userId ?? 'Unknown'}
+                            {uploaderName(video) ?? 'Unknown'}
                           </p>
                           <div className="flex items-center gap-1 mt-0.5 flex-wrap">
                             {video.appUser?.userId && (
                               <span className="text-[9px] font-bold text-gray-500 bg-gray-100 border border-gray-200 rounded-full px-1.5 py-0.5 truncate max-w-[110px]">
                                 @{video.appUser.userId}
+                              </span>
+                            )}
+                            {video.appUser?.schoolAccount && (
+                              <span className={`text-[9px] font-bold rounded-full px-1.5 py-0.5 border ${
+                                video.appUser.schoolAccount.kind === 'GENERAL'
+                                  ? 'text-teal-700 bg-teal-50 border-teal-200'
+                                  : 'text-indigo-700 bg-indigo-50 border-indigo-200'
+                              }`}>
+                                {video.appUser.schoolAccount.kind === 'GENERAL' ? 'General School' : 'Olympiad School'}
                               </span>
                             )}
                             {video.student?.olympiadCode && (
@@ -1429,7 +1446,8 @@ export default function VideoModerationPage() {
         const school = v.student?.allocation?.school ?? v.appUser?.school ?? null;
         const olympiadCode = v.student?.olympiadCode ?? v.appUser?.olympiadId ?? null;
         const contact = !v.student && v.appUser ? (v.appUser.email || v.appUser.mobile) : null;
-        const displayName = v.student?.name ?? v.appUser?.userId ?? '—';
+        const displayName = uploaderName(v) ?? '—';
+        const schoolAccount = v.appUser?.schoolAccount ?? null;
         const studentVid = isStudentVideo(v);
         const recategorized = canEditCategory &&
           ((!!editedSubCat && editedSubCat !== v.subCategory) ||
@@ -1512,7 +1530,9 @@ export default function VideoModerationPage() {
                     <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
                       studentVid ? 'bg-amber-400/15 text-amber-300' : 'bg-blue-400/15 text-blue-300'
                     }`}>
-                      {v.uploaderType === 'SCHOOL_OWN' ? 'School' : studentVid ? 'Student' : 'Viewer'}
+                      {schoolAccount
+                        ? (schoolAccount.kind === 'GENERAL' ? 'General School' : 'Olympiad School')
+                        : v.uploaderType === 'SCHOOL_OWN' ? 'School' : studentVid ? 'Student' : 'Viewer'}
                     </span>
                   </div>
                   {(olympiadCode || contact) && (
@@ -1526,6 +1546,12 @@ export default function VideoModerationPage() {
                     <p className="flex items-center gap-1 text-[12px] text-white/60 mt-0.5 min-w-0">
                       <School size={11} className="text-blue-400 shrink-0" />
                       <span className="truncate">{school.name}{location && <span className="text-white/35"> · {location}</span>}</span>
+                    </p>
+                  )}
+                  {!school && schoolAccount && (schoolAccount.district || schoolAccount.state) && (
+                    <p className="flex items-center gap-1 text-[12px] text-white/60 mt-0.5 min-w-0">
+                      <School size={11} className="text-blue-400 shrink-0" />
+                      <span className="truncate">@{v.appUser?.userId} <span className="text-white/35">· {[schoolAccount.district, schoolAccount.state].filter(Boolean).join(', ')}</span></span>
                     </p>
                   )}
                 </div>
