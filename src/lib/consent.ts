@@ -14,14 +14,14 @@ import { clientIp, maskEmail, maskPhone, userAgent } from '@/lib/agreements/serv
 // wording on the website must bump its "Last updated" date AND the version
 // here, so the record shows which wording was accepted.
 export const CONSENT_DOCUMENTS = [
-  { key: 'TERMS_OF_USE',             title: 'Terms of Use',                          path: '/terms-of-use',                          version: '2026-10-01' },
-  { key: 'TERMS_CHILDREN_PARENT',    title: 'Terms of Use for Children and Parent',  path: '/terms-of-use-for-children-and-parent',  version: '2026-10-01' },
-  { key: 'PRIVACY_POLICY',           title: 'Privacy Policy',                        path: '/privacy-policy',                        version: '2026-10-01' },
-  { key: 'CHILDRENS_PRIVACY_POLICY', title: "Children's Privacy Policy",             path: '/childrens-privacy-policy',              version: '2026-10-01' },
-  { key: 'COMMUNITY_GUIDELINES',     title: 'Community Guidelines',                  path: '/community-guidelines',                  version: '2026-10-01' },
+  { key: 'TERMS_OF_USE',             title: 'Terms of Use',                          path: '/terms-of-use',                          version: '2026-11-26' },
+  { key: 'TERMS_CHILDREN_PARENT',    title: 'Terms of Use for Children and Parent',  path: '/terms-of-use-for-children-and-parent',  version: '2026-11-26' },
+  { key: 'PRIVACY_POLICY',           title: 'Privacy Policy',                        path: '/privacy-policy',                        version: '2026-11-26' },
+  { key: 'CHILDRENS_PRIVACY_POLICY', title: "Children's Privacy Policy",             path: '/childrens-privacy-policy',              version: '2026-11-26' },
+  { key: 'COMMUNITY_GUIDELINES',     title: 'Community Guidelines',                  path: '/community-guidelines',                  version: '2026-11-26' },
   { key: 'COPYRIGHT_POLICY',         title: 'Copyright and IP Policy',               path: '/copyright-and-ip-policy',               version: '2026-10-01' },
   { key: 'INFRINGEMENT_POLICY',      title: 'Infringement Policy',                   path: '/infringement-policy',                   version: '2026-10-01' },
-  { key: 'ACCOUNT_DELETION_POLICY',  title: 'Account Deletion Policy',               path: '/account-deletion-policy',               version: '2026-10-07' },
+  { key: 'ACCOUNT_DELETION_POLICY',  title: 'Account Deletion Policy',               path: '/account-deletion-policy',               version: '2026-11-26' },
 ] as const;
 
 export type ConsentMethod =
