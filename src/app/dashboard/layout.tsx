@@ -245,6 +245,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const moderationSubItems = [
     { name: 'Video Moderation', href: '/dashboard/videos', icon: Clock },
     { name: 'Reported Videos',  href: '/dashboard/reported-videos', icon: Flag },
+    { name: 'Rejected Follow-up', href: '/dashboard/moderation/rejected-follow-up', icon: Flag },
     { name: 'Create Moderator', href: '/dashboard/moderation/moderators', icon: UserPlus },
   ];
 
@@ -275,6 +276,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Assign Schools',    href: '/dashboard/evaluator/assign-schools',   icon: Building2 },
     { name: 'Evaluate Content',  href: '/dashboard/evaluator/evaluate-content', icon: Play },
     { name: 'Evaluation History', href: '/dashboard/evaluator/history',          icon: Clock },
+    { name: 'Held Videos',        href: '/dashboard/evaluator/held-videos',      icon: Clock },
   ];
 
   const reportsSubItems = [
@@ -434,7 +436,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {moderationSubItems.filter((_, i) => canSeeSubItem(['moderation.pending', 'moderation.reported', 'moderation.moderators'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {moderationSubItems.filter((_, i) => canSeeSubItem(['moderation.pending', 'moderation.reported', 'moderation.rejectedFollowUp', 'moderation.moderators'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>
@@ -449,11 +451,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="flex items-center gap-3"><Star size={20} /><span className="text-sm font-semibold">Evaluator</span></div>
                   <ChevronDown size={16} className={`transition-transform duration-200 ${evaluatorOpen ? 'rotate-180' : ''}`} />
                 </button>
-                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${evaluatorOpen ? 'max-h-60 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
+                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${evaluatorOpen ? 'max-h-72 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {evaluatorSubItems.filter((_, i) => canSeeSubItem(['evaluator.manage', 'evaluator.manage', 'evaluator.content', 'evaluator.history'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {evaluatorSubItems.filter((_, i) => i === 4 ? canSeeAdmin('evaluator.holds') : canSeeSubItem(['evaluator.manage', 'evaluator.manage', 'evaluator.content', 'evaluator.history'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>

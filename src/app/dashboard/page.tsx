@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   School, Hash, Users, AlertCircle, UploadCloud, Smartphone,
-  Clock, CheckCircle2, XCircle, ArrowRight, BookOpen, Activity,
+  Clock, CheckCircle2, ArrowRight, BookOpen, Activity,
   PlaySquare, ChevronRight, KeyRound, BarChart2, Star, Loader2,
   Download, Calendar, Check, ShieldCheck,
 } from 'lucide-react';
@@ -28,11 +28,20 @@ interface Overview {
     totalMappedIds: number;
     schoolsMapping: number;
     totalUploaders: number;
+    totalEvaluators?: number;
+    totalModerators?: number;
+    totalReviewers?: number;
+    totalMasterReviewers?: number;
     totalAppUsers: number;
     pendingVideos: number;
     approvedVideos: number;
     rejectedVideos: number;
+    pendingOlympiadVideos?: number;
+    approvedOlympiadVideos?: number;
+    totalGeneralSchools?: number;
   };
+  /** Names per team role, shown when hovering that pill on the team card. */
+  teamNames?: { uploaders: string[]; evaluators: string[]; moderators: string[]; reviewers: string[]; masterReviewers: string[] };
   topSchools: {
     id: string; name: string; schoolId: string; city: string | null; state: string | null;
     allocated: number; registered: number; rate: number;
@@ -104,15 +113,36 @@ function MascotAnimation({ className }: { className?: string }) {
 }
 
 // Sub-metric pill riding under a KPI tile, e.g. "Active : 4579".
-function StatPill({ label, value, tone }: { label: string; value: number | string; tone: 'default' | 'good' | 'warning' }) {
+function StatPill({ label, value, tone, names }: { label: string; value: number | string; tone: 'default' | 'good' | 'warning' | 'bad'; names?: string[] }) {
   const toneClass = tone === 'good'
     ? 'bg-emerald-50 text-emerald-700'
     : tone === 'warning'
     ? 'bg-orange-50 text-orange-600'
+    : tone === 'bad'
+    ? 'bg-red-50 text-red-600'
     : 'bg-slate-100 text-slate-600';
-  return (
-    <span className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-semibold whitespace-nowrap ${toneClass}`}>
+  const pill = (
+    <span className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[12px] font-semibold whitespace-nowrap ${toneClass} ${names ? 'cursor-default' : ''}`}>
       {label} : <span className="font-bold">{value.toLocaleString('en-IN')}</span>
+    </span>
+  );
+  if (!names) return pill;
+  // Hover (or keyboard focus) lists the people behind the count.
+  return (
+    <span className="relative group/pill" tabIndex={0}>
+      {pill}
+      <span className="pointer-events-none invisible opacity-0 group-hover/pill:visible group-hover/pill:opacity-100 group-hover/pill:pointer-events-auto group-focus/pill:visible group-focus/pill:opacity-100 transition-opacity absolute left-0 top-full mt-1.5 z-30 w-56 rounded-lg border border-slate-200 bg-white shadow-lg p-2.5">
+        <span className="block text-[11px] font-bold uppercase tracking-wide text-slate-500 mb-1.5">{label}</span>
+        {names.length === 0 ? (
+          <span className="block text-[12px] text-slate-400">No one yet</span>
+        ) : (
+          <span className="block max-h-48 overflow-y-auto space-y-0.5">
+            {names.map((n, i) => (
+              <span key={`${n}-${i}`} className="block text-[12.5px] text-slate-700 truncate">{n}</span>
+            ))}
+          </span>
+        )}
+      </span>
     </span>
   );
 }
@@ -130,14 +160,14 @@ function KpiTile({
   iconColor: string;
   value: number;
   loading: boolean;
-  pills: { label: string; value: number | string; tone: 'default' | 'good' | 'warning' }[];
+  pills: { label: string; value: number | string; tone: 'default' | 'good' | 'warning' | 'bad'; names?: string[] }[];
   href: string;
   tint: string;
 }) {
   return (
     <div
       className={`card-body dashcard relative rounded-xl border border-slate-200 shadow-sm flex flex-col gap-3 ${tint}`}
-      style={{ width: '100%', height: 160, padding: '16px', fontFamily: 'var(--font-poppins), Poppins, sans-serif', color: '#212529' }}
+      style={{ width: '100%', minHeight: 160, padding: '16px', fontFamily: 'var(--font-poppins), Poppins, sans-serif', color: '#212529' }}
     >
       <h3 className="text-[15px] font-semibold leading-snug">{label}</h3>
       <div className="flex items-center gap-2.5">
@@ -531,15 +561,26 @@ function SuperAdminDashboard() {
   const [forbidden, setForbidden] = useState(false);
 
   const fetchOverview = (range: DateRange) => {
-    setLoading(true);
     const qs = range ? `?from=${range.from}&to=${range.to}` : '';
+    // Show the last numbers for this range straight away (kept for this
+    // browser tab), then swap in the fresh ones when they arrive.
+    const cacheKey = `dashboardOverview:${qs}`;
+    let cached: Overview | null = null;
+    try { cached = JSON.parse(sessionStorage.getItem(cacheKey) || 'null'); } catch { /* ignore */ }
+    if (cached?.stats) { setData(cached); setLoading(false); } else { setLoading(true); }
     const token = sessionStorage.getItem('token') || '';
     fetch(`/api/dashboard/overview${qs}`, { headers: { Authorization: `Bearer ${token}` } })
       .then(r => {
-        if (r.status === 403) { setForbidden(true); return null; }
+        // 403: Master Admin without Dashboard Overview. 401: a role with no
+        // admin token at all (e.g. Moderator) — show the welcome screen, not empty cards.
+        if (r.status === 403 || r.status === 401) { setForbidden(true); sessionStorage.removeItem(cacheKey); return null; }
         return r.json();
       })
-      .then(d => { if (d) setData(d); })
+      .then(d => {
+        if (!d) return;
+        setData(d);
+        if (d.stats) { try { sessionStorage.setItem(cacheKey, JSON.stringify(d)); } catch { /* storage full */ } }
+      })
       .finally(() => setLoading(false));
   };
 
@@ -567,10 +608,18 @@ function SuperAdminDashboard() {
       ['IDs Mapped To Students By Schools', s?.totalMappedIds ?? 0],
       ['Schools That Mapped IDs', s?.schoolsMapping ?? 0],
       ['Uploaders', s?.totalUploaders ?? 0],
+      ['Evaluators', s?.totalEvaluators ?? 0],
+      ['Moderators', s?.totalModerators ?? 0],
+      ['Reviewers', s?.totalReviewers ?? 0],
+      ['Master Reviewers', s?.totalMasterReviewers ?? 0],
       ['App Users', s?.totalAppUsers ?? 0],
+      ['General Schools', s?.totalGeneralSchools ?? 0],
       ['Pending Videos', s?.pendingVideos ?? 0],
       ['Approved Videos', s?.approvedVideos ?? 0],
       ['Rejected Videos', s?.rejectedVideos ?? 0],
+      ['Pending Videos - General', Math.max((s?.pendingVideos ?? 0) - (s?.pendingOlympiadVideos ?? 0), 0)],
+      ['Pending Videos - Olympiad', s?.pendingOlympiadVideos ?? 0],
+      ['Approved Olympiad Videos', s?.approvedOlympiadVideos ?? 0],
     ];
     const csv = rows.map(row => row.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -610,28 +659,38 @@ function SuperAdminDashboard() {
       ],
     },
     {
-      label: 'Uploaders', icon: UploadCloud, iconBg: 'bg-purple-50', iconColor: 'text-purple-600',
-      value: s?.totalUploaders ?? 0, href: '/dashboard/uploaders', pills: [],
+      // Team accounts: the big number is all of them together.
+      label: 'JPQ Masters', icon: UploadCloud, iconBg: 'bg-purple-50', iconColor: 'text-purple-600',
+      value: (s?.totalUploaders ?? 0) + (s?.totalEvaluators ?? 0) + (s?.totalModerators ?? 0) + (s?.totalReviewers ?? 0) + (s?.totalMasterReviewers ?? 0),
+      href: '/dashboard/uploaders',
+      pills: [
+        { label: 'Uploaders', value: s?.totalUploaders ?? 0, tone: 'default' as const, names: data?.teamNames?.uploaders },
+        { label: 'Evaluators', value: s?.totalEvaluators ?? 0, tone: 'default' as const, names: data?.teamNames?.evaluators },
+        { label: 'Moderators', value: s?.totalModerators ?? 0, tone: 'default' as const, names: data?.teamNames?.moderators },
+        { label: 'Reviewers', value: s?.totalReviewers ?? 0, tone: 'default' as const, names: data?.teamNames?.reviewers },
+        { label: 'Master Reviewers', value: s?.totalMasterReviewers ?? 0, tone: 'default' as const, names: data?.teamNames?.masterReviewers },
+      ],
     },
     {
       label: 'App Users', icon: Smartphone, iconBg: 'bg-teal-50', iconColor: 'text-teal-600',
-      value: s?.totalAppUsers ?? 0, href: '/dashboard/app-users', pills: [],
+      value: s?.totalAppUsers ?? 0, href: '/dashboard/app-users',
+      pills: [
+        { label: 'General Schools', value: s?.totalGeneralSchools ?? 0, tone: 'default' as const },
+      ],
     },
     {
       label: 'Video Submissions', icon: PlaySquare, iconBg: 'bg-rose-50', iconColor: 'text-rose-600',
       value: (s?.pendingVideos ?? 0) + (s?.approvedVideos ?? 0) + (s?.rejectedVideos ?? 0), href: '/dashboard/videos',
       pills: [
+        { label: 'Pending General', value: Math.max((s?.pendingVideos ?? 0) - (s?.pendingOlympiadVideos ?? 0), 0), tone: 'warning' as const },
+        { label: 'Pending Olympiad', value: s?.pendingOlympiadVideos ?? 0, tone: 'warning' as const },
         { label: 'Approved', value: s?.approvedVideos ?? 0, tone: 'good' as const },
-        { label: 'Pending', value: s?.pendingVideos ?? 0, tone: 'warning' as const },
+        { label: 'Rejected', value: s?.rejectedVideos ?? 0, tone: 'bad' as const },
+        { label: 'Olympiad (Approved)', value: s?.approvedOlympiadVideos ?? 0, tone: 'default' as const },
       ],
     },
-  ], [s]);
+  ], [s, data]);
 
-  const moderationCards = [
-    { label: 'Pending', value: s?.pendingVideos ?? 0, icon: Clock, color: 'text-orange-600', bg: 'bg-orange-50' },
-    { label: 'Approved', value: s?.approvedVideos ?? 0, icon: CheckCircle2, color: 'text-green-600', bg: 'bg-green-50' },
-    { label: 'Rejected', value: s?.rejectedVideos ?? 0, icon: XCircle, color: 'text-red-600', bg: 'bg-red-50' },
-  ];
 
   // Round the Y-axis to clean steps (0/100/300/600/1200-style) instead of
   // whatever fractional ticks the raw data max would otherwise produce.
@@ -668,10 +727,19 @@ function SuperAdminDashboard() {
       <div className="relative flex flex-wrap items-center justify-between gap-3">
         <MascotAnimation className="absolute bottom-full mb-[-3px] w-24 h-24 pointer-events-none mascot-walk-in" />
         <DateRangeFilter value={appliedRange} onApply={handleRangeChange} />
-        <button onClick={downloadReport}
-          className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#052E5C] text-white text-sm font-semibold hover:bg-[#063a72] transition-colors shadow-sm relative top-[3px]">
-          <Download size={15} /> Download Report
-        </button>
+        <div className="flex flex-wrap gap-2 relative top-[3px]">
+          {/* Evaluators Report button — hidden for this deploy; uncomment to ship it.
+              The page (/dashboard/reports/evaluators) and its API are ready.
+          <Link href="/dashboard/reports/evaluators"
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg border border-[#052E5C] bg-white text-[#052E5C] text-sm font-semibold hover:bg-slate-50 transition-colors shadow-sm">
+            <Star size={15} /> Evaluators Report
+          </Link>
+          */}
+          <button onClick={downloadReport}
+            className="inline-flex items-center gap-2 px-5 py-2 rounded-lg bg-[#052E5C] text-white text-sm font-semibold hover:bg-[#063a72] transition-colors shadow-sm">
+            <Download size={15} /> Download Report
+          </button>
+        </div>
       </div>
 
       {/* KPI Tiles */}
@@ -702,30 +770,6 @@ function SuperAdminDashboard() {
         <ExamScheduleCard />
         <TodayAttendanceCard />
       </div>
-
-      {/* Video Moderation Summary */}
-      <Panel title="Video Moderation" subtitle="Status of all submitted videos" icon={PlaySquare} action={<PanelLink href="/dashboard/videos">Review now</PanelLink>}>
-        <div className="p-5 grid grid-cols-1 sm:grid-cols-3 gap-4">
-          {moderationCards.map(m => {
-            const Icon = m.icon;
-            return (
-              <div key={m.label} className={`${m.bg} rounded-xl border border-slate-200 px-4 py-3.5 flex items-center gap-3`}>
-                <div className="w-9 h-9 rounded-full bg-white shadow-sm flex items-center justify-center flex-shrink-0">
-                  <Icon size={17} className={m.color} />
-                </div>
-                <div>
-                  {loading ? (
-                    <div className="h-6 w-10 bg-white/70 animate-pulse rounded" />
-                  ) : (
-                    <p className="text-2xl leading-none font-bold text-[#052E5C] tabular-nums">{m.value.toLocaleString('en-IN')}</p>
-                  )}
-                  <p className="text-xs font-medium text-slate-600 mt-1">{m.label}</p>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </Panel>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
         {/* Top Schools */}

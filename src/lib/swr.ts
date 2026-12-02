@@ -16,6 +16,10 @@ export function clearDashboardSession() {
   ]) {
     sessionStorage.removeItem(key);
   }
+  // Cached dashboard numbers (dashboard/page.tsx) belong to the signed-out user.
+  for (const key of Object.keys(sessionStorage)) {
+    if (key.startsWith('dashboardOverview:')) sessionStorage.removeItem(key);
+  }
 }
 
 export function getDashboardToken(): string | null {
