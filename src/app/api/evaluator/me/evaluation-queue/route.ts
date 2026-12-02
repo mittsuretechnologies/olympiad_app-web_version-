@@ -4,6 +4,7 @@ import { prisma } from '@/lib/prisma';
 import { requireModule } from '@/lib/auth-guard';
 import { getJwtSecret } from '@/lib/jwt-secret';
 import { assignedSchoolIds } from '@/lib/evaluatorRegion';
+import { EVALUATOR_VISIBLE_KINDS } from '@/lib/evaluationHold';
 
 export async function GET(request: Request) {
   try {
@@ -49,7 +50,7 @@ export async function GET(request: Request) {
         student: {
           select: {
             id: true, name: true, olympiadCode: true,
-            allocation: { select: { classCode: true, className: true, assignedName: true, school: { select: { id: true, name: true } } } },
+            allocation: { select: { classCode: true, className: true, assignedName: true, school: { select: { id: true, name: true, state: true } } } },
           },
         },
         evaluations: true,
@@ -81,7 +82,7 @@ export async function GET(request: Request) {
     const allocations = olympiadCodes.length
       ? await prisma.olympiadIdAllocation.findMany({
           where: { code: { in: olympiadCodes } },
-          select: { code: true, classCode: true, className: true, assignedName: true, school: { select: { id: true, name: true } } },
+          select: { code: true, classCode: true, className: true, assignedName: true, school: { select: { id: true, name: true, state: true } } },
         })
       : [];
     const allocByCode = new Map(allocations.map(a => [a.code, a]));
@@ -118,6 +119,8 @@ export async function GET(request: Request) {
       className: string | null;
       schoolName: string | null;
       schoolId: string | null;
+      /** School's state — the only location detail a blind evaluator sees. */
+      state: string | null;
       ownerKey: string;
       slot: number;
       /** 'STATE' for a State Level video, else null (an Olympiad video). */
@@ -155,12 +158,14 @@ export async function GET(request: Request) {
 
         let studentName = '-', olympiadCode = '-', className: string | null = null, schoolName: string | null = null;
         let schoolId: string | null = null;
+        let state: string | null = null;
         if (key.startsWith('s:')) {
           studentName = v.student?.allocation?.assignedName || v.student?.name || '-';
           olympiadCode = v.student?.olympiadCode || '-';
           className = v.student?.allocation?.className || v.student?.allocation?.classCode || null;
           schoolName = v.student?.allocation?.school?.name || null;
           schoolId = v.student?.allocation?.school?.id || null;
+          state = v.student?.allocation?.school?.state || null;
         } else { // 'a:' Olympiad app video, or 'st:' State Level video
           const u = appUserById.get(v.appUserId!);
           const alloc = u?.olympiadId ? allocByCode.get(u.olympiadId) : null;
@@ -169,6 +174,7 @@ export async function GET(request: Request) {
           className = alloc?.className || alloc?.classCode || null;
           schoolName = alloc?.school?.name || null;
           schoolId = alloc?.school?.id || null;
+          state = alloc?.school?.state || null;
         }
 
         allFormatted.push({
@@ -184,6 +190,7 @@ export async function GET(request: Request) {
           className,
           schoolName,
           schoolId,
+          state,
           ownerKey: key,
           slot,
           stage: key.startsWith('st:') ? 'STATE' : null,
@@ -220,7 +227,43 @@ export async function GET(request: Request) {
         return a.slot - b.slot;
       });
 
-    return NextResponse.json(finalQueue);
+    // Hold status per video (lib/evaluationHold.ts). Evaluators only get the
+    // hold remark and management's messages for them, not internal comments.
+    // Best-effort: if the hold tables/client aren't there yet, the queue still
+    // loads (just without hold badges) instead of failing for every evaluator.
+    const holds = finalQueue.length
+      ? await Promise.resolve().then(() => prisma.evaluationHold.findMany({
+          where: { videoId: { in: finalQueue.map(v => v.id) } },
+          select: {
+            videoId: true, status: true, reason: true, heldByName: true,
+            notes: {
+              where: payload.role === 'EVALUATOR' ? { kind: { in: EVALUATOR_VISIBLE_KINDS } } : {},
+              orderBy: { createdAt: 'asc' },
+              select: { id: true, kind: true, message: true, authorName: true, createdAt: true },
+            },
+          },
+        })).catch((holdErr: unknown) => {
+          console.error('Loading evaluation holds failed (queue served without them):', holdErr);
+          return [];
+        })
+      : [];
+    const holdByVideo = new Map(holds.map(h => [h.videoId, h]));
+    const withHolds = finalQueue.map(v => {
+      const h = holdByVideo.get(v.id);
+      return { ...v, hold: h ? { status: h.status, reason: h.reason, heldByName: h.heldByName, notes: h.notes } : null };
+    });
+
+    // Evaluators score blind to avoid bias: only the Olympiad ID and state
+    // leave the server. Student/school name, class and the student-written
+    // caption are stripped here (not just hidden in the UI), so they can't be
+    // read from the network response either. Oversight roles see everything.
+    if (payload.role === 'EVALUATOR') {
+      return NextResponse.json(withHolds.map(v => ({
+        ...v, studentName: '', schoolName: null, schoolId: null, className: null, caption: '',
+      })));
+    }
+
+    return NextResponse.json(withHolds);
   } catch (error) {
     console.error('GET evaluator/me/evaluation-queue failed:', error);
     return NextResponse.json({ message: 'Failed to fetch queue' }, { status: 500 });

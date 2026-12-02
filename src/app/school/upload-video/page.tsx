@@ -21,7 +21,11 @@ import { PageHeader, StatusBadge, Avatar, ProgressBar } from '../components';
 
 type Student = { id: string; name: string; olympiadCode: string; className: string | null; classCode: string | null; source?: string };
 type UploadState = 'idle' | 'uploading' | 'saving' | 'done' | 'error';
-type Slots = { slotA: boolean; slotB: boolean; rejectedA: boolean; rejectedB: boolean; approvedCount: number };
+type Slots = {
+  slotA: boolean; slotB: boolean; rejectedA: boolean; rejectedB: boolean; approvedCount: number;
+  // Olympiad entries closed for this school (answer sheets received + 10 days).
+  olympiadClosed?: boolean; olympiadClosedMessage?: string | null;
+};
 // 'student' = a student's Olympiad video; 'own' = the school's own video (same
 // choice as the app's "For a student" / "Our own video").
 type Mode = 'student' | 'own';
@@ -190,6 +194,11 @@ export default function UploadVideoPage() {
   // Both Olympiad categories are used (submitted or approved): a school can only
   // upload a student's Olympiad videos, so there is nothing left to upload.
   const bothFilled = !isOwn && slots !== null && slots.slotA && slots.slotB;
+
+  // Olympiad entries closed for this school (answer sheets received + 10
+  // days): no student video can be uploaded any more. The school's own videos
+  // are not affected.
+  const olympiadClosed = !isOwn && !!slots?.olympiadClosed;
 
   const getCatStatus = (catValue: string) => {
     if (isOwn || !slots) return 'available';
@@ -558,7 +567,11 @@ export default function UploadVideoPage() {
                   {slotsLoading ? (
                     <div className="h-7 animate-pulse rounded-lg bg-[#EEF0F3]" />
                   ) : slots && (
-                    bothFilled ? (
+                    olympiadClosed ? (
+                      <StatusBadge tone="danger" icon={Lock}>
+                        Olympiad entries are closed for this school
+                      </StatusBadge>
+                    ) : bothFilled ? (
                       <StatusBadge tone="info" icon={CheckCircle2}>
                         Both Olympiad videos are already submitted — nothing more can be uploaded for this student
                       </StatusBadge>
@@ -800,8 +813,20 @@ export default function UploadVideoPage() {
             </Section>
             )}
 
+            {/* Olympiad entries closed for this school */}
+            {olympiadClosed && (
+              <div className={`${CARD} p-3.5`}>
+                <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#C2410C]">
+                  <Lock size={13} /> Olympiad entries closed
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#475265]">
+                  {slots?.olympiadClosedMessage || 'Olympiad entries for this school are closed.'}
+                </p>
+              </div>
+            )}
+
             {/* Nothing left to upload for this student */}
-            {bothFilled && (
+            {bothFilled && !olympiadClosed && (
               <div className={`${CARD} p-3.5`}>
                 <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#1559C7]">
                   <AlertCircle size={13} /> Olympiad videos complete
@@ -921,7 +946,7 @@ export default function UploadVideoPage() {
             {/* Submit */}
             <button
               type="submit"
-              disabled={uploadState === 'uploading' || uploadState === 'saving' || bothFilled}
+              disabled={uploadState === 'uploading' || uploadState === 'saving' || bothFilled || olympiadClosed}
               className={`cursor-pointer ${BTN_PRIMARY} w-full !py-2.5`}
             >
               <Upload className="h-4 w-4" />

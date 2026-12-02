@@ -45,7 +45,7 @@ export async function GET(request: Request) {
             student: {
               select: {
                 id: true, name: true, olympiadCode: true,
-                allocation: { select: { className: true, classCode: true, assignedName: true, school: { select: { id: true, name: true } } } },
+                allocation: { select: { className: true, classCode: true, assignedName: true, school: { select: { id: true, name: true, state: true } } } },
               },
             },
           },
@@ -65,7 +65,7 @@ export async function GET(request: Request) {
     const appAllocations = appOlympiadCodes.length
       ? await prisma.olympiadIdAllocation.findMany({
           where: { code: { in: appOlympiadCodes } },
-          select: { code: true, className: true, classCode: true, assignedName: true, school: { select: { id: true, name: true } } },
+          select: { code: true, className: true, classCode: true, assignedName: true, school: { select: { id: true, name: true, state: true } } },
         })
       : [];
     const allocByCode = new Map(appAllocations.map(a => [a.code, a]));
@@ -142,6 +142,7 @@ export async function GET(request: Request) {
       olympiadCode: string;
       className: string | null;
       schoolName: string | null;
+      state: string | null;
       videosByVideoId: Map<string, VideoEntry>;
     }>();
 
@@ -154,6 +155,7 @@ export async function GET(request: Request) {
       let className: string | null = null;
       let schoolName: string | null = null;
       let schoolId: string | null = null;
+      let state: string | null = null;
 
       if (v.studentId && v.student) {
         key = v.studentId;
@@ -162,6 +164,7 @@ export async function GET(request: Request) {
         className = v.student.allocation?.className || v.student.allocation?.classCode || null;
         schoolName = v.student.allocation?.school?.name || null;
         schoolId = v.student.allocation?.school?.id || null;
+        state = v.student.allocation?.school?.state || null;
       } else if (v.appUserId) {
         key = v.appUserId;
         const appUser = appUserById.get(v.appUserId);
@@ -172,6 +175,7 @@ export async function GET(request: Request) {
         className = alloc?.className || alloc?.classCode || null;
         schoolName = alloc?.school?.name || null;
         schoolId = alloc?.school?.id || null;
+        state = alloc?.school?.state || null;
       } else {
         continue;
       }
@@ -185,7 +189,7 @@ export async function GET(request: Request) {
       if (stage) key = `${key}:state`;
 
       if (!groupMap.has(key)) {
-        groupMap.set(key, { studentKey: key, stage, studentName, username, olympiadCode, className, schoolName, videosByVideoId: new Map() });
+        groupMap.set(key, { studentKey: key, stage, studentName, username, olympiadCode, className, schoolName, state, videosByVideoId: new Map() });
       }
       const group = groupMap.get(key)!;
 
@@ -251,6 +255,7 @@ export async function GET(request: Request) {
         olympiadCode: g.olympiadCode,
         className: g.className,
         schoolName: g.schoolName,
+        state: g.state,
         videos,
         videoCount: videos.length,
         koshBreakdown,
@@ -264,6 +269,14 @@ export async function GET(request: Request) {
       const bLatest = Math.max(...b.videos.map(v => v.evaluation.createdAt.getTime()), 0);
       return bLatest - aLatest;
     });
+
+    // Evaluators work blind (see evaluation-queue): only the Olympiad ID and
+    // state are sent; name, username, class and school are stripped server-side.
+    if (payload.role === 'EVALUATOR') {
+      return NextResponse.json(result.map(r => ({
+        ...r, studentName: '', username: null, className: null, schoolName: null,
+      })));
+    }
 
     return NextResponse.json(result);
   } catch (error) {

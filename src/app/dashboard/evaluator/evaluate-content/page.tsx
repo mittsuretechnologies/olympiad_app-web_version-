@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Video as VideoIcon, User, School, CheckCircle, X, Star, Loader2, LayoutGrid } from 'lucide-react';
+import { Video as VideoIcon, User, School, MapPin, CheckCircle, X, Star, Loader2, LayoutGrid, PauseCircle, MessageSquare } from 'lucide-react';
 import { KOSH_LABELS, KOSH_CRITERIA, criterionLabelFor, criterionRubricFor, MAX_PER_CRITERION, VIDEO_MAX_SCORE, type CriterionKey } from '@/lib/kosh';
 
 interface ExistingScore {
@@ -11,6 +11,15 @@ interface ExistingScore {
   focusLanguageScore: number;
   creativityJoyScore: number;
   remarks: string | null;
+}
+
+interface HoldInfo {
+  /** OPEN = waiting for management, RETURNED = management replied, RESOLVED = scored. */
+  status: 'OPEN' | 'RETURNED' | 'RESOLVED';
+  reason: string;
+  heldByName: string | null;
+  /** The hold remark(s) and management's message(s) back. */
+  notes: { id: string; kind: string; message: string | null; authorName: string | null; createdAt: string }[];
 }
 
 interface QueueVideo {
@@ -25,11 +34,14 @@ interface QueueVideo {
   olympiadCode: string;
   className: string | null;
   schoolName: string | null;
+  /** School's state — shown even to blind evaluators. */
+  state?: string | null;
   slot: number;
   ownerKey: string;
   /** 'STATE' for a State Level competition video (its own card, one video). */
   stage?: string | null;
   existingScore: ExistingScore | null;
+  hold?: HoldInfo | null;
   isFullyScored?: boolean;
   isFullyPublished?: boolean;
 }
@@ -74,6 +86,8 @@ export default function EvaluateContentPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [loadError, setLoadError] = useState('');
+  // Short confirmation when a finished student card leaves the page.
+  const [notice, setNotice] = useState('');
   const [columns, setColumns] = useState(2);
   const [activeColor, setActiveColor] = useState('bg-blue-50');
 
@@ -86,9 +100,18 @@ export default function EvaluateContentPage() {
 
   // Both TalentEvaluator and SuperAdmin accounts can submit scores.
   const [canScore, setCanScore] = useState(false);
-  // Real evaluators are blind: they see only the Olympiad ID (no student or
-  // school name). SuperAdmin / MasterAdmin / Reviewer still see everything.
+  // Real evaluators are blind, to avoid bias: they see only the Olympiad ID and
+  // state (the API strips name, school, class and caption for them).
+  // SuperAdmin / MasterAdmin / Reviewer still see everything.
   const [hideIdentity, setHideIdentity] = useState(true);
+  // Only evaluators (the same accounts that score blind) put videos on hold.
+  const isEvaluator = hideIdentity;
+
+  // HOLD form inside the scoring modal: an evaluator unsure of the marks sends
+  // the video to management with a remark (dashboard → Evaluator → Held Videos).
+  const [holdFormOpen, setHoldFormOpen] = useState(false);
+  const [holdReason, setHoldReason] = useState('');
+  const [holding, setHolding] = useState(false);
   useEffect(() => {
     setCanScore(!!sessionStorage.getItem('evaluatorToken') || !!sessionStorage.getItem('token'));
     setHideIdentity(
@@ -147,8 +170,37 @@ export default function EvaluateContentPage() {
       setRemarks('');
     }
     setError('');
+    setHoldFormOpen(false);
+    setHoldReason('');
     maxWatchedRef.current = 0;
     setWatchedPct(0);
+  };
+
+  const handleHold = async () => {
+    if (!active) return;
+    const reason = holdReason.trim();
+    if (!reason) { setError('Write why you are putting this video on hold.'); return; }
+    setHolding(true);
+    setError('');
+    try {
+      const res = await fetch('/api/evaluator/me/hold', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getAuthToken()}` },
+        body: JSON.stringify({ videoId: active.id, reason }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to put on hold');
+      const hold: HoldInfo = {
+        status: 'OPEN', reason, heldByName: 'You',
+        notes: [...(active.hold?.notes || []), { id: `local-${Date.now()}`, kind: 'HOLD', message: reason, authorName: 'You', createdAt: new Date().toISOString() }],
+      };
+      setQueue(prev => prev.map(v => v.id === active.id ? { ...v, hold } : v));
+      setActive(null);
+    } catch (e: any) {
+      setError(e.message || 'Something went wrong');
+    } finally {
+      setHolding(false);
+    }
   };
 
   const markWatched = (id: string) => setWatchedIds(prev => (prev.has(id) ? prev : new Set(prev).add(id)));
@@ -156,11 +208,11 @@ export default function EvaluateContentPage() {
   // Group the queue into one card per student, with videos placed by slot
   // (Video 1 left, Video 2 right) regardless of queue order.
   const students = useMemo(() => {
-    const map = new Map<string, { ownerKey: string; studentName: string; olympiadCode: string; schoolName: string | null; isState: boolean; slots: (QueueVideo | undefined)[] }>();
+    const map = new Map<string, { ownerKey: string; studentName: string; olympiadCode: string; schoolName: string | null; state: string | null; isState: boolean; slots: (QueueVideo | undefined)[] }>();
     for (const v of queue) {
       if (!map.has(v.ownerKey)) {
         const isState = v.stage === 'STATE';
-        map.set(v.ownerKey, { ownerKey: v.ownerKey, studentName: v.studentName, olympiadCode: v.olympiadCode, schoolName: v.schoolName, isState, slots: isState ? [undefined] : [undefined, undefined] });
+        map.set(v.ownerKey, { ownerKey: v.ownerKey, studentName: v.studentName, olympiadCode: v.olympiadCode, schoolName: v.schoolName, state: v.state || null, isState, slots: isState ? [undefined] : [undefined, undefined] });
       }
       map.get(v.ownerKey)!.slots[v.stage === 'STATE' ? 0 : Math.min(Math.max(v.slot, 0), 1)] = v;
     }
@@ -168,6 +220,10 @@ export default function EvaluateContentPage() {
   }, [queue]);
 
   const videoUnlocked = !!active && (watchedIds.has(active.id) || !!active.existingScore);
+  // An OPEN hold blocks scoring for evaluators until management replies.
+  // Management can still score a held video (that resolves the hold).
+  const blockedByHold = isEvaluator && active?.hold?.status === 'OPEN';
+  const canHold = isEvaluator && canScore && !!active && !active.existingScore && !active.isFullyPublished && active.hold?.status !== 'OPEN';
 
   const total = scoreTotal(scores);
   const percent = scorePercent(total);
@@ -185,10 +241,18 @@ export default function EvaluateContentPage() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || 'Failed to submit');
-      // Keep the video in its student card, now marked as scored.
-      setQueue(prev => prev.map(v => v.id === active.id
-        ? { ...v, isFullyScored: true, existingScore: { ...scores, remarks: remarks || null } }
-        : v));
+      // Mark the video as scored. Once every video in the student's card has
+      // marks, the card leaves the page right away (it would on the next
+      // refresh anyway) — it lives in Evaluation History from here.
+      const updated = queue.map(v => v.id === active.id
+        ? { ...v, isFullyScored: true, existingScore: { ...scores, remarks: remarks || null }, hold: v.hold ? { ...v.hold, status: 'RESOLVED' as const } : v.hold }
+        : v);
+      const ownerDone = updated.filter(v => v.ownerKey === active.ownerKey).every(v => v.isFullyScored);
+      setQueue(ownerDone ? updated.filter(v => v.ownerKey !== active.ownerKey) : updated);
+      if (ownerDone) {
+        setNotice(`${active.olympiadCode}: all videos scored. Moved to Evaluation History.`);
+        setTimeout(() => setNotice(''), 4000);
+      }
       setActive(null);
     } catch (e: any) {
       setError(e.message || 'Something went wrong');
@@ -244,6 +308,12 @@ export default function EvaluateContentPage() {
         </div>
       </div>
 
+      {notice && (
+        <div className="flex items-center gap-2 rounded-xl border border-green-200 bg-green-50 px-4 py-2.5 text-sm font-semibold text-green-700" role="status">
+          <CheckCircle className="w-4 h-4 flex-shrink-0" /> {notice}
+        </div>
+      )}
+
       {loading ? (
         <div className={`grid ${GRID_COLS_CLASS[columns]} gap-4`}>
           {Array.from({ length: 6 }).map((_, i) => (
@@ -275,10 +345,21 @@ export default function EvaluateContentPage() {
                 <div className="px-4 pt-3 pb-2">
                   <div className="flex items-center gap-1.5 text-sm font-bold text-gray-800 truncate">
                     <User className="w-3.5 h-3.5 flex-shrink-0 text-[#004f9f]" />
-                    <span className="truncate">{s.studentName}</span>
-                    <span className="text-xs font-medium text-gray-400 flex-shrink-0">· {s.olympiadCode}</span>
+                    {hideIdentity ? (
+                      <span className="truncate font-mono">{s.olympiadCode}</span>
+                    ) : (
+                      <>
+                        <span className="truncate">{s.studentName}</span>
+                        <span className="text-xs font-medium text-gray-400 flex-shrink-0">· {s.olympiadCode}</span>
+                      </>
+                    )}
                     {s.isState && <span className="ml-auto flex-shrink-0 text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">State Level</span>}
                   </div>
+                  {s.state && (
+                    <div className="flex items-center gap-1.5 mt-0.5 text-xs text-gray-500 truncate">
+                      <MapPin className="w-3 h-3 flex-shrink-0" /> <span className="truncate">{s.state}</span>
+                    </div>
+                  )}
                   {!hideIdentity && s.schoolName && (
                     <div className="flex items-center gap-1.5 mt-0.5 text-xs text-gray-400 truncate">
                       <School className="w-3 h-3 flex-shrink-0" /> <span className="truncate">{s.schoolName}</span>
@@ -307,9 +388,19 @@ export default function EvaluateContentPage() {
                           )}
                           <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 transition-colors" />
                           <span className="absolute top-1.5 left-1.5 text-[10px] font-bold bg-white/80 text-gray-700 px-2 py-0.5 rounded-full">{videoTitle(v, slot)}</span>
-                          <span className={`absolute top-1.5 right-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${v.isFullyScored ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
-                            {v.isFullyScored ? 'Scored' : 'Pending'}
-                          </span>
+                          {(() => {
+                            const held = !v.isFullyScored && v.hold?.status === 'OPEN';
+                            const replied = !v.isFullyScored && v.hold?.status === 'RETURNED';
+                            const cls = v.isFullyScored ? 'bg-green-100 text-green-700'
+                              : held ? 'bg-orange-500 text-white'
+                              : replied ? 'bg-blue-600 text-white'
+                              : 'bg-amber-100 text-amber-700';
+                            return (
+                              <span className={`absolute top-1.5 right-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full ${cls}`}>
+                                {v.isFullyScored ? 'Scored' : held ? 'On Hold' : replied ? 'Reply received' : 'Pending'}
+                              </span>
+                            );
+                          })()}
                         </div>
                         <div className="px-2.5 py-2">
                           <p className="text-[11px] font-bold text-[#004f9f] uppercase tracking-wide truncate">{v.category}</p>
@@ -331,7 +422,10 @@ export default function EvaluateContentPage() {
           <div className={`rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto ${activeColor}`} onClick={e => e.stopPropagation()}>
             <div className={`flex items-center justify-between px-6 py-4 border-b border-gray-200 sticky top-0 z-10 ${HEADER_COLORS[activeColor] || activeColor}`}>
               <div>
-                <h2 className="text-base font-bold text-gray-800">{active.studentName} — {active.olympiadCode}</h2>
+                <h2 className="text-base font-bold text-gray-800">
+                  {hideIdentity ? <span className="font-mono">{active.olympiadCode}</span> : <>{active.studentName} — {active.olympiadCode}</>}
+                  {active.state && <span className="ml-2 text-xs font-semibold text-gray-500">· {active.state}</span>}
+                </h2>
                 <p className="text-xs text-gray-400">{active.category} · {active.subCategory} · {videoTitle(active, active.slot)}</p>
               </div>
               <button onClick={() => setActive(null)} className="text-gray-300 hover:text-gray-500 p-1">
@@ -370,7 +464,7 @@ export default function EvaluateContentPage() {
                     className="w-full max-h-80 object-contain"
                   />
                 </div>
-                {active.caption && <p className="text-sm text-gray-500 mt-3">{active.caption}</p>}
+                {!hideIdentity && active.caption && <p className="text-sm text-gray-500 mt-3">{active.caption}</p>}
 
                 {/* Each criterion feeds its own kosha (0-4 per video; an Olympiad student's two videos sum to /8 per kosha) */}
                 <div className="mt-3 flex items-center gap-2 flex-wrap">
@@ -395,12 +489,33 @@ export default function EvaluateContentPage() {
                     This evaluation is published and locked. Unpublish it from Evaluation History to make changes.
                   </div>
                 )}
+                {active.hold && active.hold.status !== 'RESOLVED' && !active.existingScore && (
+                  <div className={`rounded-xl border px-3 py-2.5 text-xs ${active.hold.status === 'OPEN' ? 'bg-orange-50 border-orange-200 text-orange-800' : 'bg-blue-50 border-blue-200 text-[#004f9f]'}`}>
+                    <p className="font-bold flex items-center gap-1.5">
+                      {active.hold.status === 'OPEN' ? <PauseCircle className="w-3.5 h-3.5" /> : <MessageSquare className="w-3.5 h-3.5" />}
+                      {active.hold.status === 'OPEN'
+                        ? (isEvaluator ? 'On hold — waiting for management to reply.' : 'On hold by the evaluator.')
+                        : (isEvaluator ? 'Management replied — you can give marks now.' : 'Sent back to the evaluator with a message.')}
+                    </p>
+                    <ul className="mt-1.5 space-y-1">
+                      {active.hold.notes.filter(n => n.kind !== 'RESOLVED').map(n => (
+                        <li key={n.id} className="leading-snug">
+                          <span className="font-semibold">
+                            {n.kind === 'HOLD' ? 'Hold remark' : 'Management'}
+                            {n.authorName ? ` (${n.authorName})` : ''}:
+                          </span>{' '}
+                          {n.message}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 {canScore && !active.isFullyPublished && !videoUnlocked && (
                   <div className="bg-blue-50 border border-blue-200 text-[#004f9f] text-xs font-semibold rounded-xl px-3 py-2">
                     Watch the full video to unlock scoring — {watchedPct}% watched.
                   </div>
                 )}
-                <fieldset disabled={!canScore || active.isFullyPublished || !videoUnlocked} className="space-y-5 disabled:opacity-60">
+                <fieldset disabled={!canScore || active.isFullyPublished || !videoUnlocked || blockedByHold} className="space-y-5 disabled:opacity-60">
                   {KOSH_CRITERIA.map(c => {
                     const rubric = criterionRubricFor(c, activeSlot, activeIsState);
                     const val = scores[c.key];
@@ -463,12 +578,51 @@ export default function EvaluateContentPage() {
                 {canScore && !active.isFullyPublished && (
                   <button
                     onClick={handleSubmit}
-                    disabled={submitting || !videoUnlocked}
+                    disabled={submitting || !videoUnlocked || blockedByHold}
                     className="w-full bg-[#06013E] text-white py-3 rounded-xl font-bold text-sm flex items-center justify-center gap-2 hover:bg-[#0a0258] transition-colors disabled:opacity-50"
                   >
                     {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <CheckCircle className="w-4 h-4" />}
                     {submitting ? 'Submitting...' : 'Submit Evaluation'}
                   </button>
+                )}
+
+                {/* HOLD: for an evaluator who can't decide the marks. */}
+                {canHold && (
+                  holdFormOpen ? (
+                    <div className="rounded-xl border border-orange-200 bg-orange-50 p-3 space-y-2">
+                      <label className="text-xs font-bold text-orange-800 block">Why are you putting this video on hold?</label>
+                      <textarea
+                        value={holdReason} onChange={e => setHoldReason(e.target.value)}
+                        rows={3} autoFocus maxLength={1000}
+                        placeholder="e.g. Not sure how to mark the language criterion here"
+                        className="w-full border border-orange-200 bg-white rounded-lg px-3 py-2 text-sm text-gray-700 placeholder-gray-300 outline-none focus:border-orange-400 resize-none"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => { setHoldFormOpen(false); setHoldReason(''); setError(''); }}
+                          disabled={holding}
+                          className="flex-1 py-2 rounded-lg border border-gray-200 bg-white text-xs font-bold text-gray-600 hover:bg-gray-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={handleHold}
+                          disabled={holding || !holdReason.trim()}
+                          className="flex-1 py-2 rounded-lg bg-orange-500 text-white text-xs font-bold flex items-center justify-center gap-1.5 hover:bg-orange-600 disabled:opacity-50"
+                        >
+                          {holding ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <PauseCircle className="w-3.5 h-3.5" />}
+                          Put on Hold
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      onClick={() => { setHoldFormOpen(true); setError(''); }}
+                      className="w-full py-2.5 rounded-xl border border-orange-300 text-orange-700 text-sm font-bold flex items-center justify-center gap-2 hover:bg-orange-50 transition-colors"
+                    >
+                      <PauseCircle className="w-4 h-4" /> Not sure? Put on Hold
+                    </button>
+                  )
                 )}
               </div>
             </div>

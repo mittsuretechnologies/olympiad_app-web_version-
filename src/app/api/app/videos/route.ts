@@ -12,6 +12,7 @@ import { ACCOUNT_TYPE_SCHOOL, UPLOADER_SCHOOL_OWN } from '@/lib/generalSchool';
 import { getSchoolIdentity } from '@/lib/schoolAccount';
 import { checkOlympiadCategory, checkUploadCategory, loadCategoriesSafe } from '@/lib/uploadCategories';
 import { olympiadSlotOf } from '@/lib/olympiadSlots';
+import { olympiadClosedResponse, olympiadEntryStatusForCode } from '@/lib/olympiadEntryClose';
 import { STATE_STAGE, checkStateUpload, isStateCategoryName, stateCategory } from '@/lib/stateCompetition';
 
 const JWT_SECRET = getJwtSecret();
@@ -161,8 +162,17 @@ export async function POST(request: Request) {
     // Olympiad upload: auto-set isEvaluation and enforce 1-per-category slot limit.
     // A State Level video is never an Olympiad (stage-1) video.
     let finalIsEvaluation = !isSchoolAccount && !isStateUpload && isEvaluation !== undefined ? Boolean(isEvaluation) : false;
+    if (isOlympiadUpload && !isSchoolAccount && !isStateUpload) finalIsEvaluation = true;
+
+    // Olympiad entries close 10 days after the school's answer sheets were
+    // received (lib/olympiadEntryClose.ts). Only Olympiad videos — every other
+    // upload goes on as usual.
+    if (finalIsEvaluation) {
+      const closed = olympiadClosedResponse(await olympiadEntryStatusForCode(olympiadCode));
+      if (closed) return closed;
+    }
+
     if (isOlympiadUpload && !isSchoolAccount && !isStateUpload) {
-      finalIsEvaluation = true;
       // The category label decides the slot first — subCategory may be a custom
       // "special talent" label. The slot categories' options (dashboard → Upload
       // Categories, plus the built-in spellings) fill in for older records.

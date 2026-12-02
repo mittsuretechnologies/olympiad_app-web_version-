@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
-import { Search, Star, Loader2, Calendar, Pencil, Lock, Unlock, ChevronDown, ChevronUp, User, School } from 'lucide-react';
+import { Search, Star, Loader2, Calendar, Pencil, Lock, Unlock, ChevronDown, ChevronUp, User, School, MapPin } from 'lucide-react';
 import { KOSH_LABELS, KOSH_CRITERIA, MAX_PER_CRITERION, VIDEO_MAX_SCORE, KOSH_MAX_SCORE, criterionLabelFor, type KoshKey, type KoshGrade } from '@/lib/kosh';
 
 interface EvaluationRecord {
@@ -50,6 +50,8 @@ interface StudentHistory {
   olympiadCode: string;
   className: string | null;
   schoolName: string | null;
+  /** School's state — shown even to blind evaluators. */
+  state?: string | null;
   videos: VideoRecord[];
   videoCount: number;
   koshBreakdown: KoshBreakdownEntry[];
@@ -268,11 +270,17 @@ export default function EvaluationHistoryPage() {
                     </div>
                     <div className="min-w-0">
                       <p className="font-semibold text-[15px] text-gray-900 truncate tracking-tight">
-                        {s.studentName}
+                        {hideIdentity ? <span className="font-mono">{s.olympiadCode}</span> : s.studentName}
                         {s.stage === 'STATE' && <span className="ml-2 align-middle text-[10px] font-bold bg-amber-100 text-amber-800 px-2 py-0.5 rounded-full">State Level</span>}
                       </p>
                       <div className="flex items-center gap-2 text-[11.5px] text-gray-500 mt-0.5">
                         <span className="font-mono font-semibold text-[#004f9f] bg-[#004f9f]/[0.06] px-1.5 py-0.5 rounded-md">{s.olympiadCode}</span>
+                        {s.state && (
+                          <>
+                            <span className="text-gray-300">•</span>
+                            <span className="flex items-center gap-1 truncate text-gray-500"><MapPin size={11} className="text-gray-400 flex-shrink-0" /> {s.state}</span>
+                          </>
+                        )}
                         {!hideIdentity && s.schoolName && (
                           <>
                             <span className="text-gray-300">•</span>
