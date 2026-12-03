@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdmin } from '@/lib/auth-guard';
 import { recordAccessLog } from '@/lib/audit-log';
+import { accountKindOf, schoolAccountDetails, SCHOOL_ACCOUNT_SELECT } from '@/lib/account-kind';
 
 // Combined "last active" view across every account type in this schema:
 //   - Student: registered through a school's Olympiad enrollment, logs in
@@ -46,6 +47,7 @@ export async function GET(request: Request) {
           email: true,
           lastLoginAt: true,
           createdAt: true,
+          ...SCHOOL_ACCOUNT_SELECT,
         },
         orderBy: { createdAt: 'desc' },
       }),
@@ -80,21 +82,20 @@ export async function GET(request: Request) {
         createdAt:   s.createdAt,
       })),
       ...appUsers.map(u => {
-        const school = u.olympiadId ? schoolByCode.get(u.olympiadId) : null;
+        const own = schoolAccountDetails(u);   // set for school accounts
+        const school = own ?? (u.olympiadId ? schoolByCode.get(u.olympiadId) : null);
         return {
           id:          u.id,
           type:        'APP_USER' as const,
-          // The olympiadId is the whole distinction: with one, this account
-          // belongs to an enrolled Olympiad student; without, it's a general
-          // app user who signed up on their own.
-          accountKind: (u.olympiadId ? 'OLYMPIAD' : 'GENERAL') as 'OLYMPIAD' | 'GENERAL',
-          name:        u.userId,
+          // Olympiad / General user, or Olympiad / General school.
+          accountKind: accountKindOf(u),
+          name:        own?.name ?? u.userId,
           // General users have no Olympiad code — fall back to their own
           // userId so the column is never blank.
-          identifier:  u.olympiadId ?? u.userId,
+          identifier:  own?.code ?? u.olympiadId ?? u.userId,
           // A general user may have signed up with either a mobile or an
           // email, so show whichever exists rather than a blank cell.
-          contact:     u.mobile ?? u.email,
+          contact:     own ? own.phone || own.email : u.mobile ?? u.email,
           schoolName:  school?.name ?? null,
           city:        school?.city ?? null,
           state:       school?.state ?? null,

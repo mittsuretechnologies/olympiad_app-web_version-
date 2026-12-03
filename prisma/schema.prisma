@@ -629,6 +629,29 @@ model AppUsageSession {
   @@schema("public")
 }
 
+// One screen visit inside an app usage session (Reports → App Tab Activity):
+// the screen (route name, or a pop-up like Notifications / VideoPlayer) and the
+// time spent on it, split active / idle like the session itself. `seq` is the
+// visit's place in the session, so the order — the path through the app — is
+// kept. Sent with the session by the app's usage tracker (POST /api/app/usage).
+model AppScreenVisit {
+  id         String   @id @default(uuid())
+  deviceId   String
+  sessionId  String
+  seq        Int
+  appUserId  String?
+  screen     String
+  enteredAt  DateTime
+  activeMs   Int
+  idleMs     Int
+  receivedAt DateTime @default(now())
+
+  @@unique([deviceId, sessionId, seq])
+  @@index([enteredAt])
+  @@index([appUserId, enteredAt])
+  @@schema("public")
+}
+
 model AppUser {
   id                     String          @id @default(uuid())
   userId                 String          @unique
