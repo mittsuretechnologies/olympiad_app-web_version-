@@ -17,11 +17,6 @@ export const ACCOUNT_KIND_LABEL: Record<AccountKind, string> = {
   GENERAL_SCHOOL: 'General School',
 };
 
-// App Tab Activity also counts people who use the app without logging in.
-export type UsageKind = AccountKind | 'GUEST';
-export const USAGE_KINDS: UsageKind[] = [...ACCOUNT_KINDS, 'GUEST'];
-export const USAGE_KIND_LABEL: Record<UsageKind, string> = { ...ACCOUNT_KIND_LABEL, GUEST: 'Without login' };
-
 export function accountKindOf(a: { accountType: string; schoolRefId: string | null; olympiadId: string | null }): AccountKind {
   if (a.accountType === 'SCHOOL') return a.schoolRefId ? 'OLYMPIAD_SCHOOL' : 'GENERAL_SCHOOL';
   return a.olympiadId ? 'OLYMPIAD' : 'GENERAL';

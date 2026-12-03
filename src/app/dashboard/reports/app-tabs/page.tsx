@@ -2,6 +2,7 @@
 
 import { Fragment, useMemo, useState } from 'react';
 import useSWR from 'swr';
+import * as XLSX from 'xlsx';
 import { fetcher } from '@/lib/swr';
 import {
   LayoutGrid, Loader2, Search, Download, Users, Timer, Clock, Activity, TrendingUp,
@@ -11,11 +12,11 @@ import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContaine
 import {
   SECTIONS, SECTION_BY_KEY, OTHER_COLOR, sectionColor, sectionLabel, type SectionKey,
 } from '@/lib/app-screens';
-import { ACCOUNT_KIND_LABEL, USAGE_KINDS, USAGE_KIND_LABEL, type AccountKind, type UsageKind } from '@/lib/account-kind';
+import { ACCOUNT_KINDS, ACCOUNT_KIND_LABEL, type AccountKind } from '@/lib/account-kind';
 import AccountBadge from '@/components/AccountBadge';
 
 // ── API shapes (api/dashboard/app-tabs) ─────────────────────────────────────
-interface Stat { people: number; accounts: number; sessions: number; visits: number; activeMs: number; idleMs: number }
+interface Stat { people: number; sessions: number; visits: number; activeMs: number; idleMs: number }
 interface SectionRow extends Stat { key: SectionKey; exits: number; screens: (Stat & { screen: string; label: string })[] }
 interface UserRow {
   appUserId: string; name: string; identifier: string | null; accountKind: AccountKind; contact: string | null;
@@ -27,8 +28,8 @@ interface TabsData {
   from: string;
   coverage: { appOpens: number; opensWithScreens: number };
   allActiveMs: number;
-  kinds: (Stat & { kind: UsageKind; sections: Partial<Record<SectionKey, { activeMs: number }>> })[];
-  totals: Stat & { guests: number; avgSectionsPerOpen: number };
+  kinds: (Stat & { kind: AccountKind; sections: Partial<Record<SectionKey, { activeMs: number }>> })[];
+  totals: Stat & { avgSectionsPerOpen: number };
   sections: SectionRow[];
   daily: { day: string; people: number; sections: Partial<Record<SectionKey, { activeMs: number; people: number }>> }[];
   moves: { from: SectionKey; to: SectionKey; count: number }[];
@@ -88,12 +89,21 @@ const METRICS: [Metric, string][] = [['time', 'Time spent'], ['visits', 'Visits'
 const metricValue = (s: Stat, m: Metric) => (m === 'time' ? s.activeMs : s.visits);
 const metricText = (s: Stat, m: Metric) => (m === 'time' ? fmtDuration(s.activeMs) : String(metricValue(s, m)));
 
-function downloadCsv(name: string, headers: (string | number)[], rows: (string | number)[][]) {
-  const csv = [headers, ...rows].map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
-  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
-  const a = document.createElement('a');
-  a.href = url; a.download = `${name}-${new Date().toISOString().split('T')[0]}.csv`;
-  a.click(); URL.revokeObjectURL(url);
+// A real Excel file rather than CSV, which can't carry column widths and is
+// misread by Excel (the dash in date ranges turns into junk characters).
+function downloadExcel(name: string, headers: (string | number)[], rows: (string | number)[][]) {
+  const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
+  // "42%" becomes a number shown as a percentage, so Excel can sort and add it.
+  for (const [ref, cell] of Object.entries(sheet)) {
+    if (!ref.startsWith('!') && /^\d+%$/.test(String(cell.v))) sheet[ref] = { t: 'n', v: parseInt(cell.v, 10) / 100, z: '0%' };
+  }
+  sheet['!cols'] = headers.map((h, i) => ({
+    wch: Math.min(45, Math.max(String(h).length, ...rows.map(r => String(r[i]).length)) + 2),
+  }));
+  if (sheet['!ref']) sheet['!autofilter'] = { ref: sheet['!ref'] };
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, 'Report');
+  XLSX.writeFile(book, `${name}-${new Date().toISOString().split('T')[0]}.xlsx`);
 }
 
 function StatTile({ icon, label, value, sub, swatch }: { icon: React.ReactNode; label: string; value: string; sub?: string; swatch?: string }) {
@@ -174,8 +184,8 @@ export default function AppTabActivityPage() {
   const applyCustom = (r: { from: string; to: string }) => { setFromInput(r.from); setToInput(r.to); setCustom(r); };
   const rangeQuery = custom ? `from=${custom.from}&to=${custom.to}` : `days=${days}`;
   // Account type for the whole report; null = everyone.
-  const [kind, setKind] = useState<UsageKind | null>(null);
-  const kindLabel = kind ? USAGE_KIND_LABEL[kind] : 'All account types';
+  const [kind, setKind] = useState<AccountKind | null>(null);
+  const kindLabel = kind ? ACCOUNT_KIND_LABEL[kind] : 'All account types';
   const { data, isLoading, error } = useSWR<TabsData>(
     `/api/dashboard/app-tabs?${rangeQuery}${kind ? `&kind=${kind}` : ''}`, fetcher, { keepPreviousData: true });
   const spanDays = custom
@@ -240,7 +250,7 @@ export default function AppTabActivityPage() {
   const exportSections = () => {
     if (!data) return;
     const t = data.totals;
-    downloadCsv('app-tab-activity-sections',
+    downloadExcel('app-tab-activity-sections',
       ['Account type', 'Section', 'Screen', `People (${rangeLabel})`, '% of people', 'App opens that included it', 'Visits', 'Time spent (min)', '% of time', 'Avg per visit (s)', 'Avg per person (min)', 'Idle time (min)', 'Left the app from here'],
       data.sections.flatMap(s => [s, ...s.screens.map(sc => ({ ...sc, exits: '' as const }))].map((r, i) => [
         kindLabel, sectionLabel(s.key), i === 0 ? '(all)' : (r as { label: string }).label,
@@ -251,7 +261,7 @@ export default function AppTabActivityPage() {
       ])));
   };
   const exportUsers = () => {
-    downloadCsv('app-tab-activity-people',
+    downloadExcel('app-tab-activity-people',
       ['#', 'Name', 'Identifier', 'Account Type', 'Contact', `Time spent (${rangeLabel}, min)`, 'Times opened', 'Visits', 'Favourite section', 'Last used app',
         ...SECTIONS.map(s => `${s.label} (min)`)],
       users.map((u, i) => {
@@ -330,10 +340,10 @@ export default function AppTabActivityPage() {
           <div className="w-full space-y-1">
             <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Account type — applies to the whole report</span>
             <div className="flex flex-wrap gap-1.5">
-              {([null, ...USAGE_KINDS] as (UsageKind | null)[]).map(k => (
+              {([null, ...ACCOUNT_KINDS] as (AccountKind | null)[]).map(k => (
                 <button key={k ?? 'all'} onClick={() => setKind(k)} aria-pressed={kind === k}
                   className={`h-8 px-3 border text-xs font-semibold ${kind === k ? 'bg-[#06013E] border-[#06013E] text-white' : 'border-gray-200 text-gray-500 hover:bg-gray-50'}`}>
-                  {k ? USAGE_KIND_LABEL[k] : 'All'}
+                  {k ? ACCOUNT_KIND_LABEL[k] : 'All'}
                 </button>
               ))}
             </div>
@@ -378,7 +388,7 @@ export default function AppTabActivityPage() {
                   return (
                     <tr key={k.kind} onClick={() => setKind(on ? null : k.kind)}
                       className={`border-b border-gray-100 cursor-pointer hover:bg-blue-50/40 ${on ? 'bg-blue-50' : ''}`}>
-                      <td className="px-4 py-2.5 font-semibold text-gray-800">{USAGE_KIND_LABEL[k.kind]}</td>
+                      <td className="px-4 py-2.5 font-semibold text-gray-800">{ACCOUNT_KIND_LABEL[k.kind]}</td>
                       <td className="px-3 py-2.5 text-right text-gray-600">{k.people}</td>
                       <td className="px-3 py-2.5 text-right font-semibold text-[#004f9f]">{fmtDuration(k.activeMs)}</td>
                       <td className="px-3 py-2.5 text-right text-gray-600">{pct(k.activeMs, data.allActiveMs)}</td>
@@ -414,7 +424,7 @@ export default function AppTabActivityPage() {
           {/* Headline numbers */}
           <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2">
             <StatTile icon={<Users size={11} />} label="People" value={String(totals.people)}
-              sub={`${totals.accounts} logged in · ${totals.guests} without login`} />
+              sub="logged-in accounts" />
             <StatTile icon={<Timer size={11} />} label="Time spent" value={fmtDuration(totals.activeMs)}
               sub={`${totals.sessions} app opens · ${fmtDuration(totals.activeMs / Math.max(totals.people, 1))} per person`} />
             <StatTile icon={<TrendingUp size={11} />} label="Most time spent in" value={topTime ? sectionLabel(topTime.key) : '—'}
@@ -457,7 +467,6 @@ export default function AppTabActivityPage() {
                     <th className="px-3 py-2.5 text-right font-bold">Time spent</th>
                     <th className="px-3 py-2.5 text-right font-bold">Avg / visit</th>
                     <th className="px-3 py-2.5 text-right font-bold">Avg / person</th>
-                    <th className="px-3 py-2.5 text-right font-bold" title="App opens that ended on this section">Left app here</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -493,7 +502,6 @@ export default function AppTabActivityPage() {
                           </td>
                           <td className="px-3 py-2.5 text-right text-xs text-gray-600">{fmtDuration(s.activeMs / Math.max(s.visits, 1))}</td>
                           <td className="px-3 py-2.5 text-right text-xs text-gray-600">{fmtDuration(s.activeMs / Math.max(s.people, 1))}</td>
-                          <td className="px-3 py-2.5 text-right text-xs text-gray-600">{s.exits || <span className="text-gray-300">-</span>}</td>
                         </tr>
                         {open && s.screens.map(sc => (
                           <tr key={sc.screen} className="border-b border-gray-50 bg-gray-50/60 text-xs">
@@ -512,7 +520,6 @@ export default function AppTabActivityPage() {
                             <td className="px-3 py-1.5 text-right text-gray-600 font-semibold">{fmtDuration(sc.activeMs)}</td>
                             <td className="px-3 py-1.5 text-right text-gray-500">{fmtDuration(sc.activeMs / Math.max(sc.visits, 1))}</td>
                             <td className="px-3 py-1.5 text-right text-gray-500">{fmtDuration(sc.activeMs / Math.max(sc.people, 1))}</td>
-                            <td />
                           </tr>
                         ))}
                       </Fragment>
@@ -611,7 +618,7 @@ export default function AppTabActivityPage() {
           <div className="bg-white border border-gray-200">
             <div className="px-5 py-3 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
               <p className="text-sm font-semibold text-gray-600">
-                <span className="text-[#004f9f]">{users.length}</span> logged-in people
+                <span className="text-[#004f9f]">{users.length}</span> people
                 <span className="ml-2 text-xs font-normal text-gray-400">click a person to see where their time goes · {rangeLabel}</span>
               </p>
               <button onClick={exportUsers} disabled={users.length === 0}
@@ -652,7 +659,7 @@ export default function AppTabActivityPage() {
                 <tbody>
                   {users.length === 0 ? (
                     <tr><td colSpan={8} className="py-12 text-center text-gray-400 text-sm">
-                      {(data.users.length ?? 0) === 0 ? (kind === 'GUEST' ? 'People without login have no account to list.' : 'No logged-in screen activity in these dates.') : 'No people match your search.'}
+                      {(data.users.length ?? 0) === 0 ? 'No screen activity in these dates.' : 'No people match your search.'}
                     </td></tr>
                   ) : users.slice(0, showUsers).map((u, idx) => {
                     const f = favourite(u);

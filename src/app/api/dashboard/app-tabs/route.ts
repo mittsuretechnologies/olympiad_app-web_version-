@@ -4,10 +4,10 @@ import { requireAdmin } from '@/lib/auth-guard';
 import { recordAccessLog } from '@/lib/audit-log';
 import { parseReportRange, rangeDays } from '@/lib/report-range';
 import { screenInfo, type SectionKey } from '@/lib/app-screens';
-import { accountKindOf, schoolAccountDetails, SCHOOL_ACCOUNT_SELECT, USAGE_KINDS, type UsageKind } from '@/lib/account-kind';
+import { accountKindOf, schoolAccountDetails, SCHOOL_ACCOUNT_SELECT, ACCOUNT_KINDS, type AccountKind } from '@/lib/account-kind';
 
 // GET /api/dashboard/app-tabs?days=1|7|30|90  or  ?from=YYYY-MM-DD&to=YYYY-MM-DD
-//  &kind=OLYMPIAD|GENERAL|OLYMPIAD_SCHOOL|GENERAL_SCHOOL|GUEST — only that
+//  &kind=OLYMPIAD|GENERAL|OLYMPIAD_SCHOOL|GENERAL_SCHOOL — only that
 //  account type (every figure); without it, everyone. `kinds` always compares
 //  all the types, whatever the filter.
 // Reports → App Tab Activity: which parts of the app people use and for how
@@ -16,7 +16,8 @@ import { accountKindOf, schoolAccountDetails, SCHOOL_ACCOUNT_SELECT, USAGE_KINDS
 //
 // "Time" is active time (touching the screen, or a video playing), as in
 // Reports → User Activity; idle time (app open, nobody using it) is returned
-// beside it. "People" = distinct accounts, plus distinct devices for guests.
+// beside it. "People" = distinct accounts. Only logged-in use is counted: the
+// app needs a login, so use without one is just the sign-in screens.
 // "Opens" = app sessions (each time the app comes to the foreground).
 //
 // Screen time only exists for app versions with screen tracking; `coverage`
@@ -27,10 +28,10 @@ import { accountKindOf, schoolAccountDetails, SCHOOL_ACCOUNT_SELECT, USAGE_KINDS
 
 const n = (v: unknown) => Number(v ?? 0);
 
-type Agg = { people: Set<string>; accounts: Set<string>; sessions: Set<string>; visits: number; activeMs: number; idleMs: number };
-const newAgg = (): Agg => ({ people: new Set(), accounts: new Set(), sessions: new Set(), visits: 0, activeMs: 0, idleMs: 0 });
+type Agg = { people: Set<string>; sessions: Set<string>; visits: number; activeMs: number; idleMs: number };
+const newAgg = (): Agg => ({ people: new Set(), sessions: new Set(), visits: 0, activeMs: 0, idleMs: 0 });
 const out = (a: Agg) => ({
-  people: a.people.size, accounts: a.accounts.size, sessions: a.sessions.size,
+  people: a.people.size, sessions: a.sessions.size,
   visits: a.visits, activeMs: a.activeMs, idleMs: a.idleMs,
 });
 
@@ -40,7 +41,7 @@ export async function GET(request: Request) {
 
   const sp = new URL(request.url).searchParams;
   const kindParam = sp.get('kind');
-  const kind = USAGE_KINDS.find(k => k === kindParam) ?? null;
+  const kind = ACCOUNT_KINDS.find(k => k === kindParam) ?? null;
   if (kindParam && !kind) return NextResponse.json({ message: 'Unknown account type' }, { status: 400 });
   const range = parseReportRange(sp);
   if ('error' in range) return NextResponse.json({ message: range.error }, { status: 400 });
@@ -50,7 +51,7 @@ export async function GET(request: Request) {
     const [allRows, transitions, exits, coverage] = await Promise.all([
       // One row per (session, screen).
       prisma.$queryRaw<{
-        deviceId: string; sessionId: string; appUserId: string | null; screen: string;
+        deviceId: string; sessionId: string; appUserId: string; screen: string;
         visits: number; active: number; idle: number; last: Date; day: string;
       }[]>`
         SELECT "deviceId", "sessionId", "appUserId", "screen",
@@ -60,41 +61,41 @@ export async function GET(request: Request) {
                MAX("enteredAt") AS last,
                to_char((MIN("enteredAt") AT TIME ZONE 'UTC') AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD') AS day
         FROM "public"."AppScreenVisit"
-        WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch'
+        WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch' AND "appUserId" IS NOT NULL
         GROUP BY 1, 2, 3, 4`,
       // Screen → next screen, within a session.
-      prisma.$queryRaw<{ appUserId: string | null; prev: string; screen: string; count: number }[]>`
+      prisma.$queryRaw<{ appUserId: string; prev: string; screen: string; count: number }[]>`
         SELECT "appUserId", prev, "screen", COUNT(*)::int AS count
         FROM (
           SELECT "appUserId", "screen", LAG("screen") OVER (PARTITION BY "deviceId", "sessionId" ORDER BY "seq") AS prev
           FROM "public"."AppScreenVisit"
-          WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch'
+          WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch' AND "appUserId" IS NOT NULL
         ) t
         WHERE prev IS NOT NULL
         GROUP BY 1, 2, 3`,
       // The screen each session ended on (where people leave the app from).
-      prisma.$queryRaw<{ appUserId: string | null; screen: string; count: number }[]>`
+      prisma.$queryRaw<{ appUserId: string; screen: string; count: number }[]>`
         SELECT "appUserId", "screen", COUNT(*)::int AS count
         FROM (
           SELECT DISTINCT ON ("deviceId", "sessionId") "appUserId", "screen"
           FROM "public"."AppScreenVisit"
-          WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch'
+          WHERE "enteredAt" >= ${from} AND "enteredAt" < ${to} AND "screen" <> 'Launch' AND "appUserId" IS NOT NULL
           ORDER BY "deviceId", "sessionId", "seq" DESC
         ) t
         GROUP BY 1, 2`,
-      prisma.$queryRaw<{ appUserId: string | null; total: number; tracked: number }[]>`
+      prisma.$queryRaw<{ appUserId: string; total: number; tracked: number }[]>`
         SELECT s."appUserId", COUNT(*)::int AS total,
                COUNT(*) FILTER (WHERE EXISTS (
                  SELECT 1 FROM "public"."AppScreenVisit" v
                  WHERE v."deviceId" = s."deviceId" AND v."sessionId" = s."sessionId"
                ))::int AS tracked
         FROM "public"."AppUsageSession" s
-        WHERE s."startedAt" >= ${from} AND s."startedAt" < ${to}
+        WHERE s."startedAt" >= ${from} AND s."startedAt" < ${to} AND s."appUserId" IS NOT NULL
         GROUP BY 1`,
     ]);
 
-    // The logged-in accounts: their type and names.
-    const allIds = [...new Set(allRows.map(r => r.appUserId).filter((x): x is string => !!x))];
+    // The accounts: their type and names.
+    const allIds = [...new Set(allRows.map(r => r.appUserId))];
     const accounts = allIds.length
       ? await prisma.appUser.findMany({
           where: { id: { in: allIds } },
@@ -102,20 +103,19 @@ export async function GET(request: Request) {
         })
       : [];
     const accountById = new Map(accounts.map(a => [a.id, a]));
-    const kindOf = (appUserId: string | null): UsageKind => {
-      if (!appUserId) return 'GUEST';
+    const kindOf = (appUserId: string): AccountKind => {
       const a = accountById.get(appUserId);
       return a ? accountKindOf(a) : 'GENERAL';
     };
-    const wanted = (appUserId: string | null) => !kind || kindOf(appUserId) === kind;
+    const wanted = (appUserId: string) => !kind || kindOf(appUserId) === kind;
 
     // Every account type side by side (not affected by the filter).
-    const byKind = new Map<UsageKind, { agg: Agg; sections: Map<SectionKey, number> }>();
+    const byKind = new Map<AccountKind, { agg: Agg; sections: Map<SectionKey, number> }>();
     let allActiveMs = 0;
     for (const r of allRows) {
       const k = getOr(byKind, kindOf(r.appUserId), () => ({ agg: newAgg(), sections: new Map<SectionKey, number>() }));
       const { section } = screenInfo(r.screen);
-      k.agg.people.add(r.appUserId ?? `device:${r.deviceId}`);
+      k.agg.people.add(r.appUserId);
       k.agg.sessions.add(`${r.deviceId}|${r.sessionId}`);
       k.agg.visits += n(r.visits); k.agg.activeMs += n(r.active); k.agg.idleMs += n(r.idle);
       k.sections.set(section, (k.sections.get(section) ?? 0) + n(r.active));
@@ -133,14 +133,13 @@ export async function GET(request: Request) {
     const users = new Map<string, UserAgg>();
 
     for (const r of rows) {
-      const person = r.appUserId ?? `device:${r.deviceId}`;
+      const person = r.appUserId;
       const session = `${r.deviceId}|${r.sessionId}`;
       const { section } = screenInfo(r.screen);
       const visits = n(r.visits), active = n(r.active), idle = n(r.idle);
 
       for (const a of [total, getOr(bySection, section, newAgg), getOr(byScreen, r.screen, newAgg)]) {
         a.people.add(person);
-        if (r.appUserId) a.accounts.add(r.appUserId);
         a.sessions.add(session);
         a.visits += visits; a.activeMs += active; a.idleMs += idle;
       }
@@ -153,14 +152,12 @@ export async function GET(request: Request) {
         s.activeMs += active; s.people.add(person);
       }
 
-      if (r.appUserId) {
-        const u = getOr(users, r.appUserId, () => ({ sessions: new Set<string>(), visits: 0, activeMs: 0, idleMs: 0, lastSeen: 0, sections: new Map() }));
-        u.sessions.add(session);
-        u.visits += visits; u.activeMs += active; u.idleMs += idle;
-        u.lastSeen = Math.max(u.lastSeen, new Date(r.last).getTime());
-        const us = getOr(u.sections, section, () => ({ activeMs: 0, visits: 0 }));
-        us.activeMs += active; us.visits += visits;
-      }
+      const u = getOr(users, r.appUserId, () => ({ sessions: new Set<string>(), visits: 0, activeMs: 0, idleMs: 0, lastSeen: 0, sections: new Map() }));
+      u.sessions.add(session);
+      u.visits += visits; u.activeMs += active; u.idleMs += idle;
+      u.lastSeen = Math.max(u.lastSeen, new Date(r.last).getTime());
+      const us = getOr(u.sections, section, () => ({ activeMs: 0, visits: 0 }));
+      us.activeMs += active; us.visits += visits;
     }
 
     // Section → section moves (a move inside one section, e.g. Play tab → a
@@ -189,7 +186,7 @@ export async function GET(request: Request) {
         opensWithScreens: covered.reduce((t, x) => t + n(x.tracked), 0),
       },
       allActiveMs,
-      kinds: USAGE_KINDS.map(k => {
+      kinds: ACCOUNT_KINDS.map(k => {
         const v = byKind.get(k);
         return {
           kind: k,
@@ -199,7 +196,6 @@ export async function GET(request: Request) {
       }),
       totals: {
         ...out(total),
-        guests: total.people.size - total.accounts.size,
         avgSectionsPerOpen: sessionSizes.length ? sessionSizes.reduce((x, y) => x + y, 0) / sessionSizes.length : 0,
       },
       sections: [...bySection.entries()].map(([key, a]) => ({
