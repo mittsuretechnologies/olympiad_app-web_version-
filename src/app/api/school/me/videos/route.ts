@@ -9,6 +9,7 @@ import { schoolAutoTags, mainCategoryTag, mergeTags } from '@/lib/videoAutoTags'
 import { getJwtSecret } from '@/lib/jwt-secret';
 import { olympiadSlotOf, resolveSchoolStudent, slotsForStudent } from '@/lib/olympiadSlots';
 import { checkOlympiadCategory } from '@/lib/uploadCategories';
+import { olympiadClosedResponse, olympiadEntryStatus } from '@/lib/olympiadEntryClose';
 
 const JWT_SECRET = getJwtSecret();
 
@@ -63,11 +64,15 @@ export async function POST(request: Request) {
 
     const schoolRow = await prisma.school.findUnique({
       where: { id: school.id },
-      select: { id: true, name: true, city: true, district: true, state: true, olympiadId: true, isActive: true },
+      select: { id: true, name: true, city: true, district: true, state: true, olympiadId: true, isActive: true, sheetReceivedDate: true },
     });
     if (!schoolRow || !schoolRow.isActive) {
       return NextResponse.json({ error: 'This school account is not active.' }, { status: 403 });
     }
+    // Everything uploaded here is an Olympiad video, so the close-off (answer
+    // sheets received + 10 days) blocks this route entirely once it passes.
+    const closed = olympiadClosedResponse(olympiadEntryStatus(schoolRow.sheetReceivedDate));
+    if (closed) return closed;
 
     const student = await resolveSchoolStudent(school.id, String(studentId));
     if (!student) {

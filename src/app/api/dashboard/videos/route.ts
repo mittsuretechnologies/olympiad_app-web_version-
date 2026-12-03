@@ -237,7 +237,12 @@ export async function GET(request: Request) {
     const appUsers = appUserIds.length > 0
       ? await prisma.appUser.findMany({
           where: { id: { in: appUserIds } },
-          select: { id: true, userId: true, email: true, mobile: true, olympiadId: true, schoolRefId: true },
+          select: {
+            id: true, userId: true, email: true, mobile: true, olympiadId: true, schoolRefId: true, accountType: true,
+            // A school's own app account: its name is shown instead of the username.
+            generalSchool: { select: { name: true, district: true, state: true } },
+            schoolRef: { select: { name: true, district: true, state: true } },
+          },
         })
       : [];
 
@@ -255,10 +260,16 @@ export async function GET(request: Request) {
       : [];
     const allocationMap = Object.fromEntries(allocations.map(a => [a.code, a]));
 
-    const appUserMap = Object.fromEntries(appUsers.map(({ schoolRefId, ...u }) => {
+    const appUserMap = Object.fromEntries(appUsers.map(({ schoolRefId, accountType, generalSchool, schoolRef, ...u }) => {
       const allocation = u.olympiadId ? allocationMap[u.olympiadId] : null;
+      // School accounts upload their own videos, so the moderation page names
+      // the school (General School sign-up, or the linked Olympiad School).
+      const ownSchool = accountType === 'SCHOOL' ? (generalSchool ?? schoolRef ?? null) : null;
       return [u.id, {
         ...u,
+        schoolAccount: ownSchool
+          ? { name: ownSchool.name, kind: generalSchool ? 'GENERAL' : 'OLYMPIAD', district: ownSchool.district ?? null, state: ownSchool.state ?? null }
+          : null,
         // A school account linked to a School row is an Olympiad school; the
         // moderation page offers its own videos that school kind's categories.
         isOlympiadSchool: Boolean(schoolRefId),
@@ -292,6 +303,7 @@ export async function GET(request: Request) {
         v.student?.allocation?.school?.name?.toLowerCase().includes(q) ||
         v.appUser?.userId?.toLowerCase().includes(q) ||
         (v.appUser as any)?.school?.name?.toLowerCase().includes(q) ||
+        (v.appUser as any)?.schoolAccount?.name?.toLowerCase().includes(q) ||
         v.subCategory?.toLowerCase().includes(q) ||
         v.category?.toLowerCase().includes(q) ||
         v.tags?.toLowerCase().includes(q)
@@ -665,10 +677,10 @@ export async function POST(request: Request) {
 
     // An explicit main category from the moderator is authoritative; only fall
     // back to the video's existing one when they didn't change it.
-    // SUPERADMIN is exempt from the 1-per-category slot lock (Moderators and
-    // Master Admins still get it), so no targetSlot → no slot check for them.
-    const skipSlotLock = payload!.role === 'SUPERADMIN';
-    const targetSlot = !skipSlotLock && status === 'APPROVED' && before.isEvaluation && (subCategoryChanged || categoryChanged)
+    // A SuperAdmin may move a jury video into a category the student already
+    // has a video in (the 1-per-category check is skipped for them only).
+    const targetSlot = status === 'APPROVED' && before.isEvaluation && (subCategoryChanged || categoryChanged)
+      && payload!.role !== 'SUPERADMIN'
       ? resolveSlot(
           categories,
           categoryChanged ? newCategory : before.category,

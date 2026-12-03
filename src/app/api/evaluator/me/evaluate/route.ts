@@ -6,6 +6,7 @@ import { recordAuditLog } from '@/lib/audit-log';
 import { evaluatorCanAccessVideo } from '@/lib/evaluatorRegion';
 import { requireModule } from '@/lib/auth-guard';
 import { getJwtSecret } from '@/lib/jwt-secret';
+import { resolveHoldOnScore } from '@/lib/evaluationHold';
 
 export async function POST(request: Request) {
   try {
@@ -97,6 +98,15 @@ export async function POST(request: Request) {
       if (!canAccess) {
         return NextResponse.json({ message: 'This video is not from a school assigned to you' }, { status: 403 });
       }
+      // On HOLD: waiting for management. Management can still score it; once
+      // they send a message back (RETURNED), the evaluator can score again.
+      // Best-effort: a hold lookup failure must not stop evaluators scoring.
+      const hold = await Promise.resolve()
+        .then(() => prisma.evaluationHold.findUnique({ where: { videoId }, select: { status: true } }))
+        .catch((holdErr: unknown) => { console.error('Hold check failed, allowing score:', holdErr); return null; });
+      if (hold?.status === 'OPEN') {
+        return NextResponse.json({ message: 'This video is on hold. Wait for management to reply before giving marks.' }, { status: 409 });
+      }
     }
 
     // One evaluation row per video (the per-kosha breakdown lives in the
@@ -142,6 +152,13 @@ export async function POST(request: Request) {
         : null,
       newValue: data,
     });
+
+    // Marks given → any hold on this video is resolved.
+    try {
+      await resolveHoldOnScore(videoId, payload);
+    } catch (holdErr) {
+      console.error(`Resolving hold on ${videoId} failed:`, holdErr);
+    }
 
     return NextResponse.json(result);
   } catch (error) {

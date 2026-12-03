@@ -6,6 +6,7 @@ import { hasMittfestTag } from '@/lib/mittfest';
 import { schoolAutoTags, mainCategoryTag, mergeTags } from '@/lib/videoAutoTags';
 import { getJwtSecret } from '@/lib/jwt-secret';
 import { checkOlympiadCategory, checkUploadCategory } from '@/lib/uploadCategories';
+import { olympiadClosedResponse, olympiadEntryStatus } from '@/lib/olympiadEntryClose';
 
 const JWT_SECRET = getJwtSecret();
 
@@ -49,7 +50,7 @@ export async function POST(request: Request) {
         allocation: {
           include: {
             school: {
-              select: { name: true, city: true, district: true, state: true, olympiadId: true },
+              select: { name: true, city: true, district: true, state: true, olympiadId: true, sheetReceivedDate: true },
             },
           },
         },
@@ -60,6 +61,13 @@ export async function POST(request: Request) {
     // Olympiad video also carries its main category.
     const school = studentRecord?.allocation?.school;
     const finalIsEvaluation = isEvaluation !== undefined ? Boolean(isEvaluation) : false;
+
+    // Olympiad entries close 10 days after the school's answer sheets were
+    // received (lib/olympiadEntryClose.ts). Other videos are not affected.
+    if (finalIsEvaluation) {
+      const closed = olympiadClosedResponse(olympiadEntryStatus(school?.sheetReceivedDate));
+      if (closed) return closed;
+    }
 
     // Only the categories dashboard → Upload Categories offers: an Olympiad
     // video one of the two slot categories (with an option for the student's

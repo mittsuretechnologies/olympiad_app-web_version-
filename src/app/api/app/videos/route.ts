@@ -12,9 +12,13 @@ import { ACCOUNT_TYPE_SCHOOL, UPLOADER_SCHOOL_OWN } from '@/lib/generalSchool';
 import { getSchoolIdentity } from '@/lib/schoolAccount';
 import { checkOlympiadCategory, checkUploadCategory, loadCategoriesSafe } from '@/lib/uploadCategories';
 import { olympiadSlotOf } from '@/lib/olympiadSlots';
+import { olympiadClosedResponse, olympiadEntryStatusForCode } from '@/lib/olympiadEntryClose';
 import { STATE_STAGE, checkStateUpload, isStateCategoryName, stateCategory } from '@/lib/stateCompetition';
 
 const JWT_SECRET = getJwtSecret();
+
+// Per-user data: always run on request, never served from Next's cache.
+export const dynamic = 'force-dynamic';
 
 function getAppUserFromToken(request: Request) {
   const authHeader = request.headers.get('Authorization');
@@ -161,8 +165,17 @@ export async function POST(request: Request) {
     // Olympiad upload: auto-set isEvaluation and enforce 1-per-category slot limit.
     // A State Level video is never an Olympiad (stage-1) video.
     let finalIsEvaluation = !isSchoolAccount && !isStateUpload && isEvaluation !== undefined ? Boolean(isEvaluation) : false;
+    if (isOlympiadUpload && !isSchoolAccount && !isStateUpload) finalIsEvaluation = true;
+
+    // Olympiad entries close 10 days after the school's answer sheets were
+    // received (lib/olympiadEntryClose.ts). Only Olympiad videos — every other
+    // upload goes on as usual.
+    if (finalIsEvaluation) {
+      const closed = olympiadClosedResponse(await olympiadEntryStatusForCode(olympiadCode));
+      if (closed) return closed;
+    }
+
     if (isOlympiadUpload && !isSchoolAccount && !isStateUpload) {
-      finalIsEvaluation = true;
       // The category label decides the slot first — subCategory may be a custom
       // "special talent" label. The slot categories' options (dashboard → Upload
       // Categories, plus the built-in spellings) fill in for older records.
@@ -295,8 +308,12 @@ export async function GET(request: Request) {
         : {}),
     }));
 
-    return NextResponse.json(normalized);
+    // The user's own, constantly changing list (a fresh upload must show at
+    // once): never stored by CloudFront or the phone's HTTP cache. Without a
+    // Cache-Control header an older copy could be served, so a new upload only
+    // appeared in the Profile "Status" tab after several refreshes.
+    return NextResponse.json(normalized, { headers: { 'Cache-Control': 'private, no-store, max-age=0' } });
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500, headers: { 'Cache-Control': 'no-store' } });
   }
 }
