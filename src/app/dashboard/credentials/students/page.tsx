@@ -5,14 +5,14 @@ import useSWR from 'swr';
 import { fetcher, authFetch } from '@/lib/swr';
 import {
   KeyRound, Loader2, Search, RotateCw, X,
-  ChevronDown, ChevronRight, Eye, EyeOff, RefreshCw, CheckCircle, Building2
+  ChevronDown, ChevronRight, Eye, EyeOff, RefreshCw, CheckCircle, Building2, MessageSquare
 } from 'lucide-react';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 interface StudentCred {
   id: string;
   code: string;
-  school: { id: string; schoolId: string; name: string; city: string | null } | null;
+  school: { id: string; schoolId: string; olympiadId: string | null; name: string; city: string | null } | null;
   student: {
     id: string; name: string; phone: string; username?: string | null;
     plainPassword?: string | null; isVerified: boolean; createdAt: string; source?: string;
@@ -21,6 +21,7 @@ interface StudentCred {
 
 interface SchoolGroup {
   schoolId: string;
+  crmId: string | null; // School.olympiadId — shown instead of the internal school code
   name: string;
   city: string | null;
   dbId: string;
@@ -43,6 +44,27 @@ export default function StudentCredentialsPage() {
   const [customUsername, setCustomUsername] = useState('');
   const [usernameError, setUsernameError] = useState('');
   const [toast, setToast] = useState<string | null>(null);
+  // Row whose SMS is in flight — one at a time, so a double click can't send twice.
+  const [smsBusyId, setSmsBusyId] = useState<string | null>(null);
+
+  /** Re-sends the student's current Olympiad ID, username and password by SMS. */
+  const handleSendSms = async (r: StudentCred) => {
+    if (!r.student || smsBusyId) return;
+    if (!confirm(`Send login details by SMS to ${r.student.name} (${r.student.phone})?`)) return;
+    setSmsBusyId(r.student.id);
+    try {
+      const res = await authFetch(`/api/credentials/students/${r.student.id}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: r.student.source === 'app' ? 'app' : 'web' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { alert(data.message || 'Failed to send SMS'); return; }
+      setToast(`SMS sent to ${data.sentTo || r.student.phone}`);
+      setTimeout(() => setToast(null), 3000);
+    } catch { alert('Network error'); }
+    finally { setSmsBusyId(null); }
+  };
 
   const filtered = useMemo(() => {
     if (!search) return rows;
@@ -51,6 +73,7 @@ export default function StudentCredentialsPage() {
       r.code?.toLowerCase().includes(q) ||
       r.school?.name?.toLowerCase().includes(q) ||
       r.school?.schoolId?.toLowerCase().includes(q) ||
+      r.school?.olympiadId?.toLowerCase().includes(q) ||
       r.school?.city?.toLowerCase().includes(q) ||
       r.student?.name?.toLowerCase().includes(q) ||
       r.student?.phone?.toLowerCase().includes(q)
@@ -64,6 +87,7 @@ export default function StudentCredentialsPage() {
       if (!map.has(key)) {
         map.set(key, {
           schoolId: r.school?.schoolId || '-',
+          crmId: r.school?.olympiadId || null,
           name: r.school?.name || 'Unknown School',
           city: r.school?.city || null,
           dbId: r.school?.id || '',
@@ -223,7 +247,7 @@ export default function StudentCredentialsPage() {
                         <div className="flex items-center gap-3 flex-wrap">
                           <Building2 size={15} className="text-[#004f9f] shrink-0" />
                           <span className="font-bold text-[#004f9f] text-sm">{school.name}</span>
-                          <span className="font-mono text-xs text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5">{school.schoolId}</span>
+                          {school.crmId && <span className="font-mono text-xs text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.5" title="CRM ID">{school.crmId}</span>}
                           {school.city && <span className="text-xs text-gray-500 bg-gray-100 border border-gray-200 px-2 py-0.5">{school.city}</span>}
                           <span className="ml-auto flex items-center gap-2 text-xs">
                             <span className="bg-green-100 text-green-800 border border-green-200 px-2 py-0.5 font-semibold">{registered} registered</span>
@@ -291,13 +315,23 @@ export default function StudentCredentialsPage() {
                         </td>
                         <td className="px-3 py-2 text-center">
                           {r.student ? (
-                            <button
-                              onClick={() => { setResetTarget(r); setResetAction('choose'); setCustomUsername(r.student?.username || ''); setCustomPassword(''); setShowPassword(false); }}
-                              className="inline-flex items-center justify-center w-7 h-7 bg-[#009846] text-white hover:bg-[#007a38] transition-colors"
-                              title="Reset password"
-                            >
-                              <RotateCw size={13} />
-                            </button>
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                onClick={() => { setResetTarget(r); setResetAction('choose'); setCustomUsername(r.student?.username || ''); setCustomPassword(''); setShowPassword(false); }}
+                                className="inline-flex items-center justify-center w-7 h-7 bg-[#009846] text-white hover:bg-[#007a38] transition-colors"
+                                title="Reset password"
+                              >
+                                <RotateCw size={13} />
+                              </button>
+                              <button
+                                onClick={() => handleSendSms(r)}
+                                disabled={!!smsBusyId || !r.student.plainPassword || !r.student.phone || r.student.phone === '-'}
+                                className="inline-flex items-center justify-center w-7 h-7 bg-[#004f9f] text-white hover:bg-[#003d7a] disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                                title={!r.student.plainPassword ? 'Set a password first' : (!r.student.phone || r.student.phone === '-') ? 'No phone number' : 'Send login details by SMS'}
+                              >
+                                {smsBusyId === r.student.id ? <Loader2 size={13} className="animate-spin" /> : <MessageSquare size={13} />}
+                              </button>
+                            </div>
                           ) : (
                             <span className="text-gray-200">—</span>
                           )}

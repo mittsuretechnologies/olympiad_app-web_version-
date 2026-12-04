@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { getJwtSecret } from '@/lib/jwt-secret';
+import { inactiveSchoolResponse } from '@/lib/auth-guard';
 import { resolveSchoolStudent, slotsForStudent, computeOlympiadSlots } from '@/lib/olympiadSlots';
+import { olympiadClosedMessage, olympiadEntryStatusForSchool } from '@/lib/olympiadEntryClose';
 
 // GET /api/school/me/student-slots?studentId=<Student.id or AppUser.id>
 // Which Olympiad categories this student has already used. Same rule (and the
@@ -17,10 +19,21 @@ export async function GET(request: Request) {
     try { payload = jwt.verify(token, getJwtSecret()); }
     catch { return NextResponse.json({ message: 'Invalid token' }, { status: 401 }); }
     if (payload?.role !== 'SCHOOL') return NextResponse.json({ message: 'Forbidden' }, { status: 403 });
+    const blocked = await inactiveSchoolResponse(payload.id);
+    if (blocked) return blocked;
 
     const { searchParams } = new URL(request.url);
     const studentId = searchParams.get('studentId');
     if (!studentId) return NextResponse.json({ message: 'studentId required' }, { status: 400 });
+
+    // Olympiad entries closed for this school (answer sheets received + 10
+    // days): the upload page should stop offering the upload.
+    const entry = await olympiadEntryStatusForSchool(payload.id);
+    const closedInfo = {
+      olympiadClosed: entry.closed,
+      olympiadLastDay: entry.lastDay,
+      olympiadClosedMessage: entry.closed ? olympiadClosedMessage(entry) : null,
+    };
 
     const student = await resolveSchoolStudent(payload.id, studentId);
     // Not this school's student (or an assigned-only ID with no account yet).
@@ -32,6 +45,7 @@ export async function GET(request: Request) {
         ...computeOlympiadSlots([]),
         name: student.name, olympiadCode: student.olympiadCode,
         classCode: student.classCode, className: student.className,
+        ...closedInfo,
       });
     }
 
@@ -42,6 +56,7 @@ export async function GET(request: Request) {
       olympiadCode: student.olympiadCode,
       classCode: student.classCode,
       className: student.className,
+      ...closedInfo,
     });
   } catch (error: any) {
     return NextResponse.json({ message: error.message }, { status: 500 });

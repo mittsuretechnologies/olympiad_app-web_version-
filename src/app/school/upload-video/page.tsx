@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useRef, useEffect, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Upload, Video, X, CheckCircle2, AlertCircle, User, Music, Palette,
   ChevronDown, Lock, RefreshCw, Globe, EyeOff, Mic, School, Sparkles, Hash, Plus, Info, Crop,
@@ -9,6 +9,7 @@ import {
 import VideoCropModal from './VideoCropModal';
 import { OLYMPIAD_CAT_A_OPTIONS, OLYMPIAD_CAT_A_LABEL, OLYMPIAD_CAT_B_LABEL, getCatBSubs } from '@/lib/olympiad-categories';
 import { SCHOOL_CATEGORY_GROUPS } from '@/lib/schoolUploadCategories';
+import { classLetter, uploadChoices, type CategoryDTO } from '@/lib/uploadCategoryShared';
 import { schoolAutoTags, mainCategoryTag } from '@/lib/videoAutoTags';
 import { MAX_CAPTION_LENGTH, MAX_CUSTOM_TAGS, MAX_VIDEO_SECONDS, VIDEO_TOO_LONG_MESSAGE, cleanHashtag } from '@/lib/uploadRules';
 
@@ -20,19 +21,26 @@ import { PageHeader, StatusBadge, Avatar, ProgressBar } from '../components';
 
 type Student = { id: string; name: string; olympiadCode: string; className: string | null; classCode: string | null; source?: string };
 type UploadState = 'idle' | 'uploading' | 'saving' | 'done' | 'error';
-type Slots = { slotA: boolean; slotB: boolean; rejectedA: boolean; rejectedB: boolean; approvedCount: number };
+type Slots = {
+  slotA: boolean; slotB: boolean; rejectedA: boolean; rejectedB: boolean; approvedCount: number;
+  // Olympiad entries closed for this school (answer sheets received + 10 days).
+  olympiadClosed?: boolean; olympiadClosedMessage?: string | null;
+};
 // 'student' = a student's Olympiad video; 'own' = the school's own video (same
 // choice as the app's "For a student" / "Our own video").
 type Mode = 'student' | 'own';
 
-// The school's own-video categories, same as the app (lib/schoolUploadCategories).
+// The school's own-video categories: the Olympiad School list from dashboard →
+// Upload Categories (GET /api/app/categories), the same one the school's app
+// account uploads from. The built-in list (lib/schoolUploadCategories) is only
+// used if that request fails.
 const OWN_ICONS: Record<string, typeof Music> = {
   'Talent Performance': Sparkles,
   Rhymes: Music,
   'Speech & Presentation': Mic,
   'School Activity': School,
 };
-const OWN_CATEGORIES = SCHOOL_CATEGORY_GROUPS.map(g => ({
+const BUILT_IN_OWN_CATEGORIES = SCHOOL_CATEGORY_GROUPS.map(g => ({
   label: g.label, value: g.label, icon: OWN_ICONS[g.label] ?? Palette, subCategories: [...g.subs],
 }));
 
@@ -52,7 +60,16 @@ function Section({ title, required, children, muted }: {
   );
 }
 
+// useSearchParams needs a Suspense boundary above it.
 export default function UploadVideoPage() {
+  return (
+    <Suspense fallback={null}>
+      <UploadVideoForm />
+    </Suspense>
+  );
+}
+
+function UploadVideoForm() {
   const [mode, setMode]                       = useState<Mode>('student');
   const isOwn = mode === 'own';
   const [students, setStudents]               = useState<Student[]>([]);
@@ -103,12 +120,41 @@ export default function UploadVideoPage() {
       .catch(() => {});
   }, [token]);
 
+  // Categories managed in dashboard → Upload Categories; null = use the built-in lists.
+  const [managedCategories, setManagedCategories] = useState<CategoryDTO[] | null>(null);
+  useEffect(() => {
+    fetch('/api/app/categories')
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => { if (Array.isArray(d?.categories)) setManagedCategories(d.categories); })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     fetch('/api/school/me/upload-students', { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.ok ? r.json() : [])
       .then(setStudents)
       .finally(() => setLoadingStudents(false));
   }, [token]);
+
+  // ?student=<id>: opened from a "upload a new Olympiad video" notification,
+  // so that student is already chosen. Handled once, then dropped from the URL
+  // (so the same notification works again).
+  const wantedStudent = useSearchParams().get('student');
+  useEffect(() => {
+    if (!wantedStudent || loadingStudents) return;
+    if (uploadState === 'uploading' || uploadState === 'saving') return;
+    const found = students.find(s => s.id === wantedStudent);
+    if (found) {
+      if (selectedStudent?.id !== found.id || isOwn || uploadState === 'done') {
+        reset();
+        setMode('student');
+        // A copy, so its slots are fetched again even if it was already chosen.
+        setSelectedStudent({ ...found });
+      }
+    }
+    router.replace('/school/upload-video');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedStudent, loadingStudents]);
 
   // Fetch slots whenever student changes
   useEffect(() => {
@@ -135,20 +181,36 @@ export default function UploadVideoPage() {
     students.filter(s => s.classCode).map(s => [s.classCode as string, s.className || (s.classCode as string)])
   ).entries()];
 
-  const CATEGORIES = [
-    {
-      label: OLYMPIAD_CAT_A_LABEL,
-      value: OLYMPIAD_CAT_A_LABEL,
-      icon: Music,
-      subCategories: OLYMPIAD_CAT_A_OPTIONS,
-    },
-    {
-      label: selectedStudent?.classCode === 'U' ? 'Speech / Talent' : OLYMPIAD_CAT_B_LABEL,
-      value: OLYMPIAD_CAT_B_LABEL,
-      icon: Palette,
-      subCategories: getCatBSubs(selectedStudent?.classCode),
-    },
-  ];
+  // A student's Olympiad categories: the two slot categories, with the options
+  // offered to the student's class — the same lists the app shows.
+  const studentLetter = classLetter(selectedStudent?.classCode, selectedStudent?.olympiadCode);
+  const CATEGORIES = managedCategories
+    ? uploadChoices(managedCategories, 'OLYMPIAD_STUDENT', { classLetter: studentLetter }).map(c => ({
+        label: c.slotKind === 'OLY_B' && studentLetter === 'U' ? 'Speech / Talent' : c.label,
+        value: c.label,
+        icon: c.slotKind === 'OLY_A' ? Music : Palette,
+        subCategories: c.subs.map(s => s.label),
+      }))
+    : [
+        {
+          label: OLYMPIAD_CAT_A_LABEL,
+          value: OLYMPIAD_CAT_A_LABEL,
+          icon: Music,
+          subCategories: OLYMPIAD_CAT_A_OPTIONS,
+        },
+        {
+          label: selectedStudent?.classCode === 'U' ? 'Speech / Talent' : OLYMPIAD_CAT_B_LABEL,
+          value: OLYMPIAD_CAT_B_LABEL,
+          icon: Palette,
+          subCategories: getCatBSubs(selectedStudent?.classCode),
+        },
+      ];
+
+  const OWN_CATEGORIES = managedCategories
+    ? uploadChoices(managedCategories, 'OLYMPIAD_SCHOOL').map(c => ({
+        label: c.label, value: c.label, icon: OWN_ICONS[c.label] ?? Palette, subCategories: c.subs.map(s => s.label),
+      }))
+    : BUILT_IN_OWN_CATEGORIES;
 
   const categories = isOwn ? OWN_CATEGORIES : CATEGORIES;
   const selectedCat = categories.find(c => c.value === category);
@@ -161,6 +223,11 @@ export default function UploadVideoPage() {
   // Both Olympiad categories are used (submitted or approved): a school can only
   // upload a student's Olympiad videos, so there is nothing left to upload.
   const bothFilled = !isOwn && slots !== null && slots.slotA && slots.slotB;
+
+  // Olympiad entries closed for this school (answer sheets received + 10
+  // days): no student video can be uploaded any more. The school's own videos
+  // are not affected.
+  const olympiadClosed = !isOwn && !!slots?.olympiadClosed;
 
   const getCatStatus = (catValue: string) => {
     if (isOwn || !slots) return 'available';
@@ -281,11 +348,24 @@ export default function UploadVideoPage() {
       else fd.append('studentId', selectedStudent!.id);
       if (cropX !== null) fd.append('cropX', String(cropX));
 
-      const upRes = await fetch('/api/school/me/upload-video', {
-        method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd,
-      });
+      let upRes: Response;
+      try {
+        upRes = await fetch('/api/school/me/upload-video', {
+          method: 'POST', headers: { Authorization: `Bearer ${token}` }, body: fd,
+        });
+      } catch {
+        // fetch only throws when no response came back at all.
+        throw new Error('Upload stopped — please check your internet connection and try again.');
+      }
       setProgress(60);
-      const { videoUrl, thumbnailUrl } = await readJson(upRes, 'Upload failed');
+      // A server in front of the app (not this route) answers these with an
+      // HTML page, so say what happened instead of a bare "Upload failed".
+      const uploadFallback =
+        upRes.status === 413 ? 'This video is too large for the server to accept. Please try a shorter or smaller video.'
+        : upRes.status === 502 || upRes.status === 503 || upRes.status === 504
+          ? 'The server took too long to process this video. Please try again in a minute.'
+        : 'Upload failed';
+      const { videoUrl, thumbnailUrl } = await readJson(upRes, uploadFallback);
 
       setUploadState('saving');
       setProgress(80);
@@ -516,7 +596,11 @@ export default function UploadVideoPage() {
                   {slotsLoading ? (
                     <div className="h-7 animate-pulse rounded-lg bg-[#EEF0F3]" />
                   ) : slots && (
-                    bothFilled ? (
+                    olympiadClosed ? (
+                      <StatusBadge tone="danger" icon={Lock}>
+                        Olympiad entries are closed for this school
+                      </StatusBadge>
+                    ) : bothFilled ? (
                       <StatusBadge tone="info" icon={CheckCircle2}>
                         Both Olympiad videos are already submitted — nothing more can be uploaded for this student
                       </StatusBadge>
@@ -758,8 +842,20 @@ export default function UploadVideoPage() {
             </Section>
             )}
 
+            {/* Olympiad entries closed for this school */}
+            {olympiadClosed && (
+              <div className={`${CARD} p-3.5`}>
+                <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#C2410C]">
+                  <Lock size={13} /> Olympiad entries closed
+                </p>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#475265]">
+                  {slots?.olympiadClosedMessage || 'Olympiad entries for this school are closed.'}
+                </p>
+              </div>
+            )}
+
             {/* Nothing left to upload for this student */}
-            {bothFilled && (
+            {bothFilled && !olympiadClosed && (
               <div className={`${CARD} p-3.5`}>
                 <p className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#1559C7]">
                   <AlertCircle size={13} /> Olympiad videos complete
@@ -879,7 +975,7 @@ export default function UploadVideoPage() {
             {/* Submit */}
             <button
               type="submit"
-              disabled={uploadState === 'uploading' || uploadState === 'saving' || bothFilled}
+              disabled={uploadState === 'uploading' || uploadState === 'saving' || bothFilled || olympiadClosed}
               className={`cursor-pointer ${BTN_PRIMARY} w-full !py-2.5`}
             >
               <Upload className="h-4 w-4" />

@@ -3,6 +3,8 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '@/lib/prisma';
 import { signAppUserToken } from '@/lib/appUserToken';
 import { currentGeneralSchoolAcceptance } from '@/lib/generalSchool';
+import { isSuspended, suspensionMessage } from '@/lib/accountSuspension';
+import { recordConsent } from '@/lib/consent';
 import { ensureSchoolAccount, currentOlympiadSchoolAcceptance, signSchoolToken } from '@/lib/schoolAccount';
 
 export async function POST(request: Request) {
@@ -108,6 +110,21 @@ export async function POST(request: Request) {
       const account = user ?? await ensureSchoolAccount(olympiadSchool);
       await prisma.appUser.update({ where: { id: account.id }, data: { lastLoginAt: new Date() } });
       const accepted = await currentOlympiadSchoolAcceptance(olympiadSchool.id);
+      // First app login of an Olympiad school: its Terms come through the School
+      // Onboarding Agreement, so once that is accepted, keep a permanent consent
+      // record for the app account. recordConsent skips documents already on
+      // record, so later logins add nothing. Never blocks the login.
+      if (accepted) {
+        await recordConsent({
+          appUserId: account.id,
+          userHandle: account.userId,
+          consentedByName: olympiadSchool.name,
+          method: 'SCHOOL_AGREEMENT',
+          verificationChannel: 'PASSWORD_LOGIN',
+          verificationTarget: null,
+          request,
+        }).catch((e) => console.error('school consent record failed:', e));
+      }
 
       const token = signAppUserToken(account);
 
@@ -160,6 +177,12 @@ export async function POST(request: Request) {
       return NextResponse.json({ message: 'Incorrect password. Please try again.' }, { status: 401 });
     }
 
+    // Suspended / banned by the Super Admin. Checked after the password so the
+    // status is not revealed to someone who only guessed a username.
+    if (isSuspended(user)) {
+      return NextResponse.json({ message: suspensionMessage(user) }, { status: 403 });
+    }
+
     // A General School the Super Admin switched off cannot log in. Checked
     // before lastLoginAt / deletion-flag updates so a blocked attempt changes
     // nothing on the account.
@@ -183,7 +206,7 @@ export async function POST(request: Request) {
     // only hides accounts where this is still set).
     await prisma.appUser.update({
       where: { id: user.id },
-      data:  { lastLoginAt: new Date(), deletionRequestedAt: null },
+      data:  { lastLoginAt: new Date(), deletionRequestedAt: null, deletionAgreedAt: null, inactivityNoticeAt: null },
     });
 
     const token = signAppUserToken(user);

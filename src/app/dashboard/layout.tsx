@@ -6,6 +6,7 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { isTokenExpired, tokenRole } from '@/lib/session-token';
 import { DASHBOARD_TOKEN_KEYS, clearDashboardSession } from '@/lib/swr';
+import { resolveAllowedModules } from '@/lib/permission-modules';
 import TermsAcceptanceModal from '@/components/TermsAcceptanceModal';
 import EvaluatorTermsGate from '@/components/EvaluatorTermsGate';
 import {
@@ -39,6 +40,7 @@ import {
   ShieldAlert,
   History,
   UserX,
+  CalendarClock,
   Menu,
   X,
   Image as ImageIcon,
@@ -137,14 +139,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
         .then(r => r.json())
         .then((data: { global: { role: string; allowedModules: string[] }[]; individual: { memberId: string; allowedModules: string[] }[] } | { message: string }) => {
           if ('global' in data) {
-            // check individual override first
-            if (memberId) {
-              const individual = data.individual?.find(p => p.memberId === memberId);
-              if (individual) { setAllowedModules(individual.allowedModules); return; }
-            }
-            // fall back to global role permissions
-            const global = data.global?.find(p => p.role === detectedRole);
-            setAllowedModules(global ? global.allowedModules : []);
+            // The member's own override wins over the role's global list —
+            // same rule as requireModule() on the server.
+            const global = data.global?.find(p => p.role === detectedRole)?.allowedModules ?? [];
+            const individual = memberId ? data.individual?.find(p => p.memberId === memberId)?.allowedModules : null;
+            setAllowedModules(resolveAllowedModules(global, individual));
           } else {
             setAllowedModules([]);
           }
@@ -245,16 +244,21 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const moderationSubItems = [
     { name: 'Video Moderation', href: '/dashboard/videos', icon: Clock },
     { name: 'Reported Videos',  href: '/dashboard/reported-videos', icon: Flag },
+    { name: 'Rejected Follow-up', href: '/dashboard/moderation/rejected-follow-up', icon: Flag },
     { name: 'Create Moderator', href: '/dashboard/moderation/moderators', icon: UserPlus },
   ];
 
+  // Each item carries its own permission key, so adding or reordering items
+  // can't shift an item onto another item's key.
   const schoolSubItems = [
-    { name: 'Register School', href: '/dashboard/schools/register', icon: PlusCircle },
-    { name: 'Bulk Upload', href: '/dashboard/schools/bulk', icon: FileSpreadsheet },
-    { name: 'View / Edit Schools', href: '/dashboard/schools', icon: Eye },
-    { name: 'Attendance Reports', href: '/dashboard/schools/attendance', icon: ClipboardCheck },
-    // { name: 'Paper Dispatch', href: '/dashboard/schools/paper-dispatch', icon: PackageCheck },
-    // { name: 'Answer Sheet Received', href: '/dashboard/schools/answer-sheet-dispatch', icon: FileCheck2 },
+    { name: 'Register School', href: '/dashboard/schools/register', icon: PlusCircle, key: 'schools.register' },
+    { name: 'Bulk Upload', href: '/dashboard/schools/bulk', icon: FileSpreadsheet, key: 'schools.bulk' },
+    { name: 'View / Edit Schools', href: '/dashboard/schools', icon: Eye, key: 'schools.view' },
+    { name: 'Attendance Reports', href: '/dashboard/schools/attendance', icon: ClipboardCheck, key: 'schools.attendance' },
+    { name: 'Exam Date Requests', href: '/dashboard/schools/exam-date-requests', icon: CalendarClock, key: 'schools.examDateRequests' },
+    { name: 'Sheet Received Dates', href: '/dashboard/schools/sheet-received-dates', icon: FileSpreadsheet, key: 'schools.sheetReceivedDates' },
+    // { name: 'Paper Dispatch', href: '/dashboard/schools/paper-dispatch', icon: PackageCheck, key: 'schools.paperDispatch' },
+    // { name: 'Answer Sheet Received', href: '/dashboard/schools/answer-sheet-dispatch', icon: FileCheck2, key: 'schools.answerSheetDispatch' },
   ];
 
   const credentialsSubItems = [
@@ -271,6 +275,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'Assign Schools',    href: '/dashboard/evaluator/assign-schools',   icon: Building2 },
     { name: 'Evaluate Content',  href: '/dashboard/evaluator/evaluate-content', icon: Play },
     { name: 'Evaluation History', href: '/dashboard/evaluator/history',          icon: Clock },
+    { name: 'Held Videos',        href: '/dashboard/evaluator/held-videos',      icon: Clock },
   ];
 
   const reportsSubItems = [
@@ -280,6 +285,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'School Report',          href: '/dashboard/reports/schools',                    icon: Building2 },
     { name: 'App Users',              href: '/dashboard/app-users',                          icon: Smartphone },
     { name: 'User Activity',          href: '/dashboard/student-activity',                   icon: Clock },
+    { name: 'App Tab Activity',       href: '/dashboard/reports/app-tabs',                   icon: LayoutGrid },
     { name: 'Hashtag Campaign',       href: '/dashboard/reports/hashtag-campaign',           icon: Hash },
   ];
 
@@ -288,6 +294,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     { name: 'School Toppers', href: '/dashboard/result/school-toppers', icon: Trophy },
     { name: 'District Toppers', href: '/dashboard/result/district-toppers', icon: Trophy },
     { name: 'State Level', href: '/dashboard/result/district-forward', icon: Trophy },
+    { name: 'State & National', href: '/dashboard/result/state-national', icon: Trophy },
   ];
 
   const subItemClass = (isActive: boolean) =>
@@ -369,8 +376,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               <span className="text-sm font-semibold">Dashboard</span>
             </Link>
 
-            {/* Moderator Handbook — always shown to moderators, not permission-gated */}
-            {role === 'MODERATOR' && (
+            {/* Staff handbook — always shown to moderators (Moderator Handbook) and
+                evaluators (Evaluator's Handbook), not permission-gated */}
+            {(role === 'MODERATOR' || role === 'EVALUATOR') && (
               <Link href="/dashboard/handbook"
                 className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/handbook') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
                 <BookOpen size={20} />
@@ -390,7 +398,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {schoolSubItems.filter((_, i) => canSeeSubItem(['schools.register','schools.bulk','schools.view','schools.attendance','schools.paperDispatch','schools.answerSheetDispatch'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {schoolSubItems.filter(item => canSeeSubItem(item.key)).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>
@@ -428,7 +436,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {moderationSubItems.filter((_, i) => canSeeSubItem(['moderation.pending', 'moderation.reported', 'moderation.moderators'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {moderationSubItems.filter((_, i) => canSeeSubItem(['moderation.pending', 'moderation.reported', 'moderation.rejectedFollowUp', 'moderation.moderators'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>
@@ -443,11 +451,11 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="flex items-center gap-3"><Star size={20} /><span className="text-sm font-semibold">Evaluator</span></div>
                   <ChevronDown size={16} className={`transition-transform duration-200 ${evaluatorOpen ? 'rotate-180' : ''}`} />
                 </button>
-                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${evaluatorOpen ? 'max-h-60 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
+                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${evaluatorOpen ? 'max-h-72 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {evaluatorSubItems.filter((_, i) => canSeeSubItem(['evaluator.manage', 'evaluator.manage', 'evaluator.content', 'evaluator.history'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {evaluatorSubItems.filter((_, i) => i === 4 ? canSeeAdmin('evaluator.holds') : canSeeSubItem(['evaluator.manage', 'evaluator.manage', 'evaluator.content', 'evaluator.history'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>
@@ -462,7 +470,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="flex items-center gap-3"><Award size={20} /><span className="text-sm font-semibold">Result</span></div>
                   <ChevronDown size={16} className={`transition-transform duration-200 ${resultOpen ? 'rotate-180' : ''}`} />
                 </button>
-                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${resultOpen ? 'max-h-40 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
+                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${resultOpen ? 'max-h-60 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
@@ -485,7 +493,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
-                    {reportsSubItems.filter((_, i) => canSeeSubItem(['reports.students','reports.olympiad','reports.evaluation-progress','reports.schools','reports.appusers','reports.student-activity','reports.hashtag'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
+                    {reportsSubItems.filter((_, i) => canSeeSubItem(['reports.students','reports.olympiad','reports.evaluation-progress','reports.schools','reports.appusers','reports.student-activity','reports.app-tabs','reports.hashtag'][i])).map(item => <Link key={item.name} href={item.href} className={subItemClass(pathname === item.href)}><span>{item.name}</span></Link>)}
                   </div>
                   </div>
                 </div>
@@ -554,6 +562,26 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               </Link>
             )}
 
+            {/* Upload Categories — only superadmin. The app's upload categories
+                for each kind of user, and the Search / Home category lists. */}
+            {canSeeAdmin('uploadCategories') && (
+              <Link href="/dashboard/upload-categories"
+                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/upload-categories') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
+                <LayoutGrid size={20} />
+                <span className="text-sm font-semibold">Upload Categories</span>
+              </Link>
+            )}
+
+            {/* App Notifications — only superadmin. A message to a chosen set of
+                app users, shown in the app's notification list. */}
+            {canSeeAdmin('appNotifications') && (
+              <Link href="/dashboard/app-notifications"
+                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/app-notifications') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
+                <Megaphone size={20} />
+                <span className="text-sm font-semibold">App Notifications</span>
+              </Link>
+            )}
+
             {/* Download Videos — only superadmin. Original files of uploaded videos. */}
             {canSeeAdmin('videoDownloads') && (
               <Link href="/dashboard/video-downloads"
@@ -580,7 +608,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span className="text-sm font-semibold">Deletion Requests</span>
               </Link>
             )}
-
             {/* Agreements — legal acceptance register, superadmin only */}
             {canSeeAdmin('agreements') && (
               <Link href="/dashboard/agreements"
@@ -613,25 +640,16 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
               </Link>
             )}
 
-            {/* Support */}
+            {/* Support — School Panel requests and app-user tickets, one tab each */}
             {canSee('support') && (
-              <Link href="/dashboard/support-tickets"
-                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/support-tickets') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
+              <Link href="/dashboard/support"
+                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/support') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
                 <LifeBuoy size={20} />
                 <span className="text-sm font-semibold">Support</span>
               </Link>
             )}
 
-            {/* School Support — requests raised from the School Panel */}
-            {canSee('support') && (
-              <Link href="/dashboard/school-support"
-                className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/school-support') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
-                <LifeBuoy size={20} />
-                <span className="text-sm font-semibold">School Support</span>
-              </Link>
-            )}
-
-            {/* School Notifications (switched off for now):
+            {/* School Notifications — a message to schools' School Panel bell. */}
             {canSee('schools') && (
               <Link href="/dashboard/school-notifications"
                 className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/school-notifications') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
@@ -639,7 +657,6 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                 <span className="text-sm font-semibold">School Notifications</span>
               </Link>
             )}
-            */}
 
             {/* Settings — only superadmin */}
             {role === 'SUPERADMIN' && (
@@ -649,7 +666,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                   <div className="flex items-center gap-3"><Settings size={20} /><span className="text-sm font-semibold">Settings</span></div>
                   <ChevronDown size={16} className={`transition-transform duration-200 ${settingsOpen ? 'rotate-180' : ''}`} />
                 </button>
-                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${settingsOpen ? 'max-h-52 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
+                <div className={`overflow-hidden transition-all duration-300 ease-in-out ${settingsOpen ? 'max-h-80 opacity-100 mt-1' : 'max-h-0 opacity-0'}`}>
                   <div className="relative ml-6 pl-4 my-1">
                   <span className="absolute left-0 top-0 bottom-1/2 w-3 border-l-[3px] border-b-[3px] border-white/70 rounded-bl-lg" />
                   <div className="space-y-1 bg-white rounded-xl shadow-md border border-gray-100 py-2">
@@ -661,6 +678,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                     </Link>
                     <Link href="/dashboard/settings/app-version" className={subItemClass(pathname === '/dashboard/settings/app-version')}>
                       <span>App Version</span>
+                    </Link>
+                    <Link href="/dashboard/settings/mittfest" className={subItemClass(pathname === '/dashboard/settings/mittfest')}>
+                      <span>MittFest</span>
+                    </Link>
+                    <Link href="/dashboard/settings/push-notifications" className={subItemClass(pathname === '/dashboard/settings/push-notifications')}>
+                      <span>Push Notifications</span>
                     </Link>
                   </div>
                   </div>
@@ -703,7 +726,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {showTermsModal && (
         role === 'EVALUATOR'
-          ? <EvaluatorTermsGate onAccept={handleAcceptTerms} onLogout={handleLogout} />
+          ? <EvaluatorTermsGate token={termsToken} onAccept={handleAcceptTerms} onLogout={handleLogout} />
           : <TermsAcceptanceModal onAccept={handleAcceptTerms} onLogout={handleLogout} />
       )}
     </div>

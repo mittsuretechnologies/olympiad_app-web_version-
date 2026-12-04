@@ -3,13 +3,16 @@ import { prisma } from '@/lib/prisma';
 import { requireRole, requireModule, requireAdmin } from '@/lib/auth-guard';
 import { recordAuditLog } from '@/lib/audit-log';
 import { createNotification, notifyFollowersOfNewVideo } from '@/lib/notifications';
+import { notifyOlympiadRejection } from '@/lib/olympiadRejection';
 import { ensureSchoolAccount } from '@/lib/schoolAccount';
 import { OLYMPIAD_CAT_A_LABEL, OLYMPIAD_CAT_B_LABEL, OLYMPIAD_CAT_A_SUBS, OLYMPIAD_CAT_B_SUBS } from '@/lib/olympiad-categories';
 import { currentGroupLabel, isAllowedCategory } from '@/lib/moderationCategories';
+import { type CategoryDTO, loadCategoriesSafe, schoolKindOf, slotCategory, slotOfNames } from '@/lib/uploadCategories';
 import { CLEAR_CLAIM, claimFreeFor, claimIsLive } from '@/lib/videoClaim';
 import { mergeTags, schoolAutoTags, videoDefaultTags, withoutCategoryTags } from '@/lib/videoAutoTags';
 import { MAX_CAPTION_LENGTH, MAX_CUSTOM_TAGS, cleanHashtag } from '@/lib/uploadRules';
 import { captionTagsAbuseMessage } from '@/lib/profanity';
+import { MITTFEST_TAG, hasMittfestTag } from '@/lib/mittfest';
 
 const TAG_SCHOOL_SELECT = { name: true, state: true, district: true, olympiadId: true } as const;
 
@@ -88,6 +91,7 @@ async function moderationConflict(videoId: string, userId: string) {
 type StatusNotifyVideo = {
   id: string; appUserId: string | null; uploadedBySchoolId: string | null;
   caption: string | null; category: string | null; subCategory: string | null;
+  isEvaluation: boolean; studentId: string | null;
 };
 
 // Tells the student (when they have an app account) and, for a video a school
@@ -98,6 +102,10 @@ async function notifyVideoStatus(
   status: 'APPROVED' | 'REJECTED',
   rejectionReason?: string | null,
 ) {
+  // A rejected Olympiad video has its own notifications (cancelled + upload a
+  // new one), to the student and, if it uploaded the video, the school.
+  if (status === 'REJECTED' && await notifyOlympiadRejection(video, rejectionReason)) return;
+
   if (video.appUserId) {
     await createNotification(buildVideoStatusNotification(video, status, rejectionReason));
   }
@@ -171,6 +179,13 @@ function buildVideoStatusNotification(
 }
 
 export async function GET(request: Request) {
+  // Same gate as the moderation actions below: the list carries uploaders'
+  // email and mobile, so it is never served without a moderation login.
+  const { error, payload } = requireRole(request, ['SUPERADMIN', 'MASTER_ADMIN', 'MODERATOR']);
+  if (error) return error;
+  const moduleCheck = await requireModule(payload, 'moderation.pending', request);
+  if (moduleCheck.error) return moduleCheck.error;
+
   try {
     const { searchParams } = new URL(request.url);
     const status    = searchParams.get('status');
@@ -228,7 +243,12 @@ export async function GET(request: Request) {
     const appUsers = appUserIds.length > 0
       ? await prisma.appUser.findMany({
           where: { id: { in: appUserIds } },
-          select: { id: true, userId: true, email: true, mobile: true, olympiadId: true },
+          select: {
+            id: true, userId: true, email: true, mobile: true, olympiadId: true, schoolRefId: true, accountType: true,
+            // A school's own app account: its name is shown instead of the username.
+            generalSchool: { select: { name: true, district: true, state: true } },
+            schoolRef: { select: { name: true, district: true, state: true } },
+          },
         })
       : [];
 
@@ -246,10 +266,19 @@ export async function GET(request: Request) {
       : [];
     const allocationMap = Object.fromEntries(allocations.map(a => [a.code, a]));
 
-    const appUserMap = Object.fromEntries(appUsers.map(u => {
+    const appUserMap = Object.fromEntries(appUsers.map(({ schoolRefId, accountType, generalSchool, schoolRef, ...u }) => {
       const allocation = u.olympiadId ? allocationMap[u.olympiadId] : null;
+      // School accounts upload their own videos, so the moderation page names
+      // the school (General School sign-up, or the linked Olympiad School).
+      const ownSchool = accountType === 'SCHOOL' ? (generalSchool ?? schoolRef ?? null) : null;
       return [u.id, {
         ...u,
+        schoolAccount: ownSchool
+          ? { name: ownSchool.name, kind: generalSchool ? 'GENERAL' : 'OLYMPIAD', district: ownSchool.district ?? null, state: ownSchool.state ?? null }
+          : null,
+        // A school account linked to a School row is an Olympiad school; the
+        // moderation page offers its own videos that school kind's categories.
+        isOlympiadSchool: Boolean(schoolRefId),
         assignedName: allocation?.assignedName ?? null,
         school: allocation?.school ?? null,
       }];
@@ -280,6 +309,7 @@ export async function GET(request: Request) {
         v.student?.allocation?.school?.name?.toLowerCase().includes(q) ||
         v.appUser?.userId?.toLowerCase().includes(q) ||
         (v.appUser as any)?.school?.name?.toLowerCase().includes(q) ||
+        (v.appUser as any)?.schoolAccount?.name?.toLowerCase().includes(q) ||
         v.subCategory?.toLowerCase().includes(q) ||
         v.category?.toLowerCase().includes(q) ||
         v.tags?.toLowerCase().includes(q)
@@ -357,25 +387,100 @@ export async function DELETE(request: Request) {
 // Older records store the raw 'Cat A' / 'Cat B' values rather than the current
 // display labels, so both forms have to be recognised here — same as
 // school/me/student-slots and school/me/reports already do.
-function resolveSlot(category: string | null | undefined, subCategory: string | null | undefined) {
-  if (category === OLYMPIAD_CAT_A_LABEL || category === 'Cat A' || OLYMPIAD_CAT_A_SUBS.includes(subCategory ?? '')) return 'A';
-  if (category === OLYMPIAD_CAT_B_LABEL || category === 'Cat B' || OLYMPIAD_CAT_B_SUBS.includes(subCategory ?? '')) return 'B';
+// The slot categories' names and options come from dashboard → Upload
+// Categories; the built-in lists still catch records older than those.
+function resolveSlot(
+  categories: CategoryDTO[], category: string | null | undefined, subCategory: string | null | undefined,
+): 'A' | 'B' | null {
+  if ((category ?? '').trim()) {
+    const byName = slotOfNames(categories, category, null);
+    if (byName) return byName;
+    if (category === OLYMPIAD_CAT_A_LABEL) return 'A';
+    if (category === OLYMPIAD_CAT_B_LABEL) return 'B';
+  }
+  const bySub = slotOfNames(categories, null, subCategory);
+  if (bySub) return bySub;
+  if (OLYMPIAD_CAT_A_SUBS.includes(subCategory ?? '')) return 'A';
+  if (OLYMPIAD_CAT_B_SUBS.includes(subCategory ?? '')) return 'B';
   return null;
 }
+
+/** The slot category's current name (built-in name if it can't be read). */
+function slotLabel(categories: CategoryDTO[], slot: 'A' | 'B') {
+  return slotCategory(categories, slot)?.label ?? (slot === 'A' ? OLYMPIAD_CAT_A_LABEL : OLYMPIAD_CAT_B_LABEL);
+}
+
+/**
+ * Every owner key one student's Olympiad videos can sit under. A student can
+ * have an app account (AppUser) and a web Student row under the same Olympiad
+ * ID, and a video carries either or both, so a check on appUserId alone misses
+ * the videos the school uploaded for them (and vice versa). Same identity rule
+ * as slotsForStudent in lib/olympiadSlots.ts.
+ */
+async function studentVideoOwners(owner: { appUserId: string | null; studentId: string | null }) {
+  const appUserIds = new Set<string>(owner.appUserId ? [owner.appUserId] : []);
+  const studentIds = new Set<string>(owner.studentId ? [owner.studentId] : []);
+
+  const [appUser, student] = await Promise.all([
+    owner.appUserId ? prisma.appUser.findUnique({ where: { id: owner.appUserId }, select: { olympiadId: true } }) : null,
+    owner.studentId ? prisma.student.findUnique({ where: { id: owner.studentId }, select: { olympiadCode: true } }) : null,
+  ]);
+  const codes = [appUser?.olympiadId, student?.olympiadCode].filter((c): c is string => !!c);
+  if (codes.length) {
+    const [users, students] = await Promise.all([
+      prisma.appUser.findMany({ where: { olympiadId: { in: codes } }, select: { id: true } }),
+      prisma.student.findMany({ where: { olympiadCode: { in: codes } }, select: { id: true } }),
+    ]);
+    users.forEach(u => appUserIds.add(u.id));
+    students.forEach(s => studentIds.add(s.id));
+  }
+
+  return [
+    ...(appUserIds.size ? [{ appUserId: { in: [...appUserIds] } }] : []),
+    ...(studentIds.size ? [{ studentId: { in: [...studentIds] } }] : []),
+  ];
+}
+
+type StudentOwners = Awaited<ReturnType<typeof studentVideoOwners>>;
+type Db = Pick<typeof prisma, 'video' | '$executeRaw'>;
 
 /**
  * Whether another of the student's jury videos already occupies this A/B slot
  * — evaluated, or live and not rejected. Same rule as the student's upload.
  */
-async function slotTakenBySibling(appUserId: string, videoId: string, slot: 'A' | 'B') {
-  const siblings = await prisma.video.findMany({
-    where: { appUserId, isEvaluation: true, id: { not: videoId } },
+async function slotTakenBySibling(
+  owners: StudentOwners, videoId: string, slot: 'A' | 'B', categories: CategoryDTO[], db: Db = prisma,
+) {
+  if (owners.length === 0) return false;
+  const siblings = await db.video.findMany({
+    where: { OR: owners, isEvaluation: true, id: { not: videoId } },
     select: { category: true, subCategory: true, status: true, deletedAt: true, evaluations: { select: { id: true } } },
   });
   return siblings.some(v =>
-    resolveSlot(v.category, v.subCategory) === slot &&
+    resolveSlot(categories, v.category, v.subCategory) === slot &&
     (v.evaluations.length > 0 || (v.deletedAt === null && v.status !== 'REJECTED'))
   );
+}
+
+/**
+ * Runs a slot check and the write that fills the slot as one step per student.
+ * Without this, two moderators putting two of the same student's videos into
+ * one slot at the same instant would each pass the check before the other
+ * wrote, and both would save.
+ *
+ * Takes a transaction-scoped Postgres advisory lock on every owner id of the
+ * student (released on commit/rollback). Two sibling videos always share at
+ * least one owner id, so their writes queue behind each other; the ids are
+ * locked in sorted order so two such writes can't deadlock.
+ */
+async function withStudentSlotLock<T>(owners: StudentOwners, fn: (tx: Db) => Promise<T>): Promise<T> {
+  const keys = [...new Set(owners.flatMap(o => [...(o.appUserId?.in ?? []), ...(o.studentId?.in ?? [])]))].sort();
+  return prisma.$transaction(async (tx) => {
+    for (const key of keys) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'olympiad-slot:' + key}::text))`;
+    }
+    return fn(tx);
+  }, { maxWait: 5000, timeout: 15000 });
 }
 
 /**
@@ -397,7 +502,7 @@ async function moveToPending(payload: { id: string; role: string; name?: string;
   const before = await prisma.video.findUnique({
     where: { id: videoId },
     select: {
-      status: true, rejectionReason: true, quality: true, isEvaluation: true, appUserId: true,
+      status: true, rejectionReason: true, quality: true, isEvaluation: true, appUserId: true, studentId: true,
       category: true, subCategory: true, deletedAt: true,
       _count: { select: { evaluations: true } },
     },
@@ -411,22 +516,33 @@ async function moveToPending(payload: { id: string; role: string; name?: string;
     );
   }
 
-  // A rejected jury video frees its A/B slot, so the student may have uploaded
-  // a replacement since. Reviving the old one would put two videos in a slot.
-  if (expected === 'REJECTED' && before.isEvaluation && before.appUserId) {
-    const slot = resolveSlot(before.category, before.subCategory);
-    if (slot && await slotTakenBySibling(before.appUserId, videoId, slot)) {
-      return NextResponse.json(
-        { message: 'This student has since uploaded another video in the same category slot, so this one cannot be moved back to Pending.' },
-        { status: 409 },
-      );
-    }
-  }
-
-  const written = await prisma.video.updateMany({
+  const writePending = (db: Db) => db.video.updateMany({
     where: { id: videoId, status: expected, deletedAt: null, ...NOT_EVALUATED },
     data: { status: 'PENDING', quality: null, rejectionReason: null, ...CLEAR_CLAIM },
   });
+
+  // A rejected jury video frees its A/B slot, so the student may have uploaded
+  // a replacement since. Reviving the old one would put two videos in a slot.
+  // The check and the write run under the student's slot lock, so a moderator
+  // moving a sibling into the same slot at the same moment can't slip past it.
+  const categories = expected === 'REJECTED' && before.isEvaluation ? await loadCategoriesSafe() : [];
+  const slot = expected === 'REJECTED' && before.isEvaluation
+    ? resolveSlot(categories, before.category, before.subCategory)
+    : null;
+  let written: { count: number } | 'SLOT_TAKEN';
+  if (slot) {
+    const owners = await studentVideoOwners(before);
+    written = await withStudentSlotLock(owners, async (tx) =>
+      await slotTakenBySibling(owners, videoId, slot, categories, tx) ? 'SLOT_TAKEN' as const : writePending(tx));
+  } else {
+    written = await writePending(prisma);
+  }
+  if (written === 'SLOT_TAKEN') {
+    return NextResponse.json(
+      { message: 'This student has since uploaded another video in the same category slot, so this one cannot be moved back to Pending.' },
+      { status: 409 },
+    );
+  }
   if (written.count === 0) return moderationConflict(videoId, payload.id);
 
   await recordAuditLog({
@@ -501,6 +617,7 @@ export async function POST(request: Request) {
         select: {
           id: true, status: true, rejectionReason: true,
           appUserId: true, uploadedBySchoolId: true, caption: true, category: true, subCategory: true,
+          isEvaluation: true, studentId: true,
         },
       });
 
@@ -540,7 +657,8 @@ export async function POST(request: Request) {
     const before = await prisma.video.findUnique({
       where: { id: videoId },
       select: {
-        status: true, rejectionReason: true, quality: true, isEvaluation: true, uploaderType: true, appUserId: true, uploadedBySchoolId: true,
+        status: true, rejectionReason: true, quality: true, isEvaluation: true, uploaderType: true, appUserId: true, studentId: true,
+        uploadedBySchoolId: true, competitionStage: true,
         caption: true, category: true, subCategory: true, isPublic: true, olympiadVisibility: true, tags: true,
         _count: { select: { evaluations: true } },
       },
@@ -561,22 +679,40 @@ export async function POST(request: Request) {
     // a corrected category can't create a second video occupying that same A/B slot.
     const subCategoryChanged = typeof newSubCategory === 'string' && newSubCategory !== before?.subCategory;
     const categoryChanged    = typeof newCategory === 'string' && newCategory !== before?.category;
+    // dashboard → Upload Categories (built-in lists if they can't be read).
+    const categories = (subCategoryChanged || categoryChanged) ? await loadCategoriesSafe() : [];
 
-    if (status === 'APPROVED' && before?.isEvaluation && (subCategoryChanged || categoryChanged)) {
-      // An explicit main category from the moderator is authoritative; only fall
-      // back to the video's existing one when they didn't change it.
-      const targetSlot = resolveSlot(
-        categoryChanged ? newCategory : before.category,
-        subCategoryChanged ? newSubCategory : before.subCategory,
+    // An explicit main category from the moderator is authoritative; only fall
+    // back to the video's existing one when they didn't change it.
+    // A SuperAdmin may move a jury video into a category the student already
+    // has a video in (the 1-per-category check is skipped for them only).
+    const targetSlot = status === 'APPROVED' && before.isEvaluation && (subCategoryChanged || categoryChanged)
+      && payload!.role !== 'SUPERADMIN'
+      ? resolveSlot(
+          categories,
+          categoryChanged ? newCategory : before.category,
+          subCategoryChanged ? newSubCategory : before.subCategory,
+        )
+      : null;
+    // Checked through every account of the student (app + web Student row),
+    // so a video the school uploaded for them counts too.
+    const slotOwners = targetSlot ? await studentVideoOwners(before) : [];
+    const slotTakenResponse = (slot: 'A' | 'B') => {
+      const label = slotLabel(categories, slot);
+      return NextResponse.json(
+        {
+          code: 'OLYMPIAD_SLOT_TAKEN',
+          message: `This account has already uploaded an Olympiad video in "${label}". `
+            + `Only one Olympiad video is allowed per category, so this video cannot be moved to "${label}". `
+            + 'Keep it in its current category, or reject it.',
+        },
+        { status: 409 },
       );
-      if (targetSlot && before.appUserId) {
-        if (await slotTakenBySibling(before.appUserId, videoId, targetSlot)) {
-          return NextResponse.json(
-            { message: 'This student already has a video in that category slot. Reject this one instead.' },
-            { status: 409 },
-          );
-        }
-      }
+    };
+    // Fail fast here; the check is repeated under the student's slot lock
+    // together with the write below, which is what actually closes the race.
+    if (targetSlot && await slotTakenBySibling(slotOwners, videoId, targetSlot, categories)) {
+      return slotTakenResponse(targetSlot);
     }
 
     const recategorizing = status === 'APPROVED' && (subCategoryChanged || categoryChanged);
@@ -585,9 +721,16 @@ export async function POST(request: Request) {
     // gets in the app (a school's own video can't become Parenting, a general
     // user's can't become School Activity). Jury videos keep the A/B rules above.
     if (recategorizing && !before.isEvaluation) {
-      const targetCategory = categoryChanged ? newCategory : currentGroupLabel(before);
+      const uploader = {
+        isEvaluation: false,
+        uploaderType: before.uploaderType,
+        // A State Level video stays in the State Level category.
+        competitionStage: before.competitionStage,
+        schoolKind: before.uploaderType === 'SCHOOL_OWN' && before.appUserId ? await schoolKindOf(before.appUserId) : null,
+      };
+      const targetCategory = categoryChanged ? newCategory : currentGroupLabel({ ...before, ...uploader }, categories);
       const targetSub      = subCategoryChanged ? newSubCategory : before.subCategory;
-      if (!isAllowedCategory(before, targetCategory, targetSub ?? '')) {
+      if (!isAllowedCategory(uploader, targetCategory, targetSub ?? '', categories)) {
         return NextResponse.json(
           { message: `"${targetSub}" under "${targetCategory}" is not a category this uploader can use.` },
           { status: 400 },
@@ -599,17 +742,20 @@ export async function POST(request: Request) {
     // custom subcategory ("Any Other Special Talent", a typed-in rhyme name) is
     // in neither subs list, so resolveSlot returns null for it — previously that
     // silently kept the old main category while the subcategory changed.
-    const derivedSlot = recategorizing
-      ? resolveSlot(categoryChanged ? newCategory : null, subCategoryChanged ? newSubCategory : before?.subCategory)
+    // Jury videos only: a normal video's option can share a name with a slot
+    // option (a Rhymes video's "Twinkle Twinkle…"), and it must not be pulled
+    // into the Olympiad category by it.
+    const derivedSlot = recategorizing && before.isEvaluation
+      ? resolveSlot(categories, categoryChanged ? newCategory : null, subCategoryChanged ? newSubCategory : before?.subCategory)
       : null;
-    const derivedCategory =
-      derivedSlot === 'A' ? OLYMPIAD_CAT_A_LABEL :
-      derivedSlot === 'B' ? OLYMPIAD_CAT_B_LABEL : null;
+    const derivedCategory = derivedSlot ? slotLabel(categories, derivedSlot) : null;
 
     // Conditional write: lands only if the video is still in the state the
     // moderator saw and nobody else holds a live review claim on it. Two
     // moderators saving at the same instant can't both succeed.
-    const written = await prisma.video.updateMany({
+    // Moving a jury video into a slot: re-check and write under the student's
+    // slot lock, so two moderators can't each fill the same slot at once.
+    const writeDecision = (db: Db) => db.video.updateMany({
       where: { id: videoId, status: expected, ...claimFreeFor(payload!.id, now), ...(unapproving ? NOT_EVALUATED : {}) },
       data: {
         status,
@@ -624,6 +770,11 @@ export async function POST(request: Request) {
         ...CLEAR_CLAIM,
       },
     });
+    const written = targetSlot
+      ? await withStudentSlotLock(slotOwners, async (tx) =>
+          await slotTakenBySibling(slotOwners, videoId, targetSlot, categories, tx) ? 'SLOT_TAKEN' as const : writeDecision(tx))
+      : await writeDecision(prisma);
+    if (written === 'SLOT_TAKEN') return slotTakenResponse(targetSlot!);
     if (written.count === 0) {
       // An evaluator may have scored it between the read above and this write.
       if (unapproving && await prisma.videoEvaluation.count({ where: { videoId } }) > 0) return evaluatedConflict();
@@ -641,20 +792,16 @@ export async function POST(request: Request) {
       }
     }
 
-    await recordAuditLog({
-      ...actor,
-      action,
-      entityType: 'Video',
-      entityId: videoId,
-      previousValue: (({ _count, ...rest }) => rest)(before),
-      newValue: { status: video.status, rejectionReason: video.rejectionReason, quality: video.quality, category: video.category, subCategory: video.subCategory },
-      reason: status === 'REJECTED' ? (rejectionReason || null) : null,
-    });
-
     // A recategorization rides along with an approve, so it would otherwise be
-    // buried under a VIDEO_APPROVED row. Log it separately as well, so the
-    // activity log can answer "who moved this video's category" on its own.
-    if (recategorizing && (video.category !== before?.category || video.subCategory !== before?.subCategory)) {
+    // buried under a VIDEO_APPROVED row. Log it separately, so the activity log
+    // can answer "who moved this video's category" on its own. It is written
+    // first because the category is corrected before the video is approved, and
+    // the log lists newest first: this way "Approved" reads above "Category
+    // Changed", the real order. The approve row then leaves the category out
+    // instead of repeating the same change.
+    const categoryMoved = recategorizing &&
+      (video.category !== before?.category || video.subCategory !== before?.subCategory);
+    if (categoryMoved) {
       await recordAuditLog({
         ...actor,
         action: 'VIDEO_RECATEGORIZED',
@@ -665,6 +812,19 @@ export async function POST(request: Request) {
         reason: null,
       });
     }
+
+    await recordAuditLog({
+      ...actor,
+      action,
+      entityType: 'Video',
+      entityId: videoId,
+      previousValue: (({ _count, ...rest }) => rest)(before),
+      newValue: {
+        status: video.status, rejectionReason: video.rejectionReason, quality: video.quality,
+        ...(categoryMoved ? {} : { category: video.category, subCategory: video.subCategory }),
+      },
+      reason: status === 'REJECTED' ? (rejectionReason || null) : null,
+    });
 
     await notifyVideoStatus({ id: videoId, ...before }, status, rejectionReason);
 
@@ -702,8 +862,87 @@ export async function PATCH(request: Request) {
   if (moduleCheck.error) return moduleCheck.error;
 
   try {
-    const { videoId, tags, caption, visibility, reason } = await request.json();
+    const { videoId, tags, caption, visibility, reason, mittfest, influencer } = await request.json();
     if (!videoId) return NextResponse.json({ message: 'videoId required' }, { status: 400 });
+
+    // Influencer pick — moderators and admins may mark a video so it leads its
+    // category's row on the app home (see /api/reels/home). influencerAt orders
+    // several picks in one category: the most recently picked comes first.
+    if (influencer !== undefined) {
+      if (typeof influencer !== 'boolean') return NextResponse.json({ message: 'influencer must be true or false' }, { status: 400 });
+
+      const current = await prisma.video.findUnique({
+        where: { id: videoId },
+        select: { id: true, isInfluencer: true, deletedAt: true },
+      });
+      if (!current) return NextResponse.json({ message: 'Video not found' }, { status: 404 });
+      if (current.deletedAt) return NextResponse.json({ message: 'This video has been deleted.' }, { status: 409 });
+      if (current.isInfluencer === influencer) {
+        return NextResponse.json({ message: influencer ? 'Already an influencer video' : 'Not an influencer video', video: { id: current.id, isInfluencer: current.isInfluencer } });
+      }
+
+      const video = await prisma.video.update({
+        where: { id: videoId },
+        data: { isInfluencer: influencer, influencerAt: influencer ? new Date() : null },
+        select: { id: true, isInfluencer: true, influencerAt: true },
+      });
+
+      await recordAuditLog({
+        actorId: payload!.id,
+        actorRole: payload!.role,
+        actorName: payload!.name || payload!.email || null,
+        action: 'INFLUENCER_CHANGED',
+        entityType: 'Video',
+        entityId: videoId,
+        previousValue: { isInfluencer: current.isInfluencer },
+        newValue: { isInfluencer: video.isInfluencer },
+        reason: null,
+      });
+
+      return NextResponse.json({ message: influencer ? 'Marked as influencer video' : 'Removed from influencer videos', video });
+    }
+
+    // MittFest membership — moderators and admins may both add a video to
+    // MittFest or take it out. Video.isMittfest is what the app's MittFest row
+    // reads; the #mittfest hashtag is kept in step with it so the chip shown on
+    // the moderation page never disagrees with the flag.
+    if (mittfest !== undefined) {
+      if (typeof mittfest !== 'boolean') return NextResponse.json({ message: 'mittfest must be true or false' }, { status: 400 });
+
+      const current = await prisma.video.findUnique({
+        where: { id: videoId },
+        select: { id: true, tags: true, isMittfest: true, deletedAt: true },
+      });
+      if (!current) return NextResponse.json({ message: 'Video not found' }, { status: 404 });
+      if (current.deletedAt) return NextResponse.json({ message: 'This video has been deleted.' }, { status: 409 });
+
+      const currentTags = splitTags(current.tags || '');
+      const withoutMittfest = currentTags.filter(t => t.replace(/^#+/, '').toLowerCase() !== MITTFEST_TAG);
+      if (current.isMittfest === mittfest && hasMittfestTag(currentTags) === mittfest) {
+        return NextResponse.json({ message: mittfest ? 'Already in MittFest' : 'Not in MittFest', video: { id: current.id, tags: current.tags, isMittfest: current.isMittfest } });
+      }
+      const nextTags = (mittfest ? [...withoutMittfest, MITTFEST_TAG] : withoutMittfest).join(',');
+
+      const video = await prisma.video.update({
+        where: { id: videoId },
+        data: { isMittfest: mittfest, tags: nextTags || null },
+        select: { id: true, tags: true, isMittfest: true },
+      });
+
+      await recordAuditLog({
+        actorId: payload!.id,
+        actorRole: payload!.role,
+        actorName: payload!.name || payload!.email || null,
+        action: 'MITTFEST_CHANGED',
+        entityType: 'Video',
+        entityId: videoId,
+        previousValue: { isMittfest: current.isMittfest },
+        newValue: { isMittfest: video.isMittfest },
+        reason: null,
+      });
+
+      return NextResponse.json({ message: mittfest ? 'Added to MittFest' : 'Removed from MittFest', video });
+    }
 
     // Visibility override — SUPERADMIN ONLY (not Master Admin, not Moderator).
     // Flips a video between public and private whatever its status, using the
@@ -835,10 +1074,15 @@ export async function PATCH(request: Request) {
       }
     }
 
+    // Taking the #mittfest chip off (or an admin typing it) moves the video
+    // out of / into MittFest too — the app reads the flag, not the tag text.
+    const mittfestAfter = hasMittfestTag(finalTags);
+    const mittfestChanged = mittfestAfter !== before.isMittfest;
+
     const video = await prisma.video.update({
       where: { id: videoId },
-      data: { tags: finalTags || null },
-      select: { id: true, tags: true },
+      data: { tags: finalTags || null, ...(mittfestChanged ? { isMittfest: mittfestAfter } : {}) },
+      select: { id: true, tags: true, isMittfest: true },
     });
 
     await recordAuditLog({

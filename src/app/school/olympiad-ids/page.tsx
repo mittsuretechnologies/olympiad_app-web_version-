@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Contact, Loader2, Search, Download, Clock, BookOpen, ChevronDown, ChevronUp,
-  UserPlus, Pencil, Trash2, CheckCircle, CheckCircle2, Phone, Mail, AlertCircle,
+  UserPlus, Pencil, CheckCircle, CheckCircle2, Phone, Mail, MessageSquare, AlertCircle, Lock, Trash2,
 } from 'lucide-react';
 import {
   CARD, STACK, TABLE, TH, TD, TR, INPUT, LABEL, FOCUS,
@@ -55,11 +55,12 @@ export default function SchoolOlympiadIdsPage() {
   /**
    * Delivery step. Pressing Allot on the details form doesn't register anyone —
    * it moves the modal to this step, where the school picks which channels the
-   * credentials go out on. Only email is offered — there is no approved SMS
-   * template for credentials yet.
+   * credentials go out on: email (when an address was given) and/or SMS to the
+   * phone number, through the DLT-approved student credentials template.
    */
   const [allotStep, setAllotStep] = useState<'details' | 'deliver'>('details');
   const [sendEmail, setSendEmail] = useState(false);
+  const [sendSms, setSendSms] = useState(false);
   const [allotSuccess, setAllotSuccess] = useState<{
     code: string; userId: string; password: string;
     email: string; phone: string;
@@ -67,13 +68,35 @@ export default function SchoolOlympiadIdsPage() {
     smsSent: boolean; smsError: string | null;
   } | null>(null);
 
-  // Edit app account modal (for ALLOTTED rows — name, phone + email)
-  const [editAppModal, setEditAppModal] = useState<{ code: string } | null>(null);
+  // Edit modal (for ALLOTTED rows): name, phone + email when the ID has an app
+  // account, plus "Remove allotment" for when the wrong child was allotted.
+  // phone/email here are what's saved on the account (the form fields may differ
+  // until Update is pressed); the resend step sends to these.
+  const [editAppModal, setEditAppModal] = useState<{
+    code: string; hasAppUser: boolean; name: string; phone: string; email: string;
+  } | null>(null);
+  // Resend step inside the edit modal: resets the password and sends new login
+  // details by SMS and/or email to the saved contact.
+  const [resendStep, setResendStep] = useState(false);
+  const [resendJustUpdated, setResendJustUpdated] = useState(false);
+  const [resendEmail, setResendEmail] = useState(false);
+  const [resendSms, setResendSms] = useState(false);
+  const [resending, setResending] = useState(false);
+  const [resendResult, setResendResult] = useState<{
+    userId: string; password: string; email: string | null; phone: string | null;
+    emailSent: boolean; emailError: string | null;
+    smsSent: boolean; smsError: string | null;
+  } | null>(null);
   const [editAppName, setEditAppName] = useState('');
   const [editAppPhone, setEditAppPhone] = useState('');
   const [editAppEmail, setEditAppEmail] = useState('');
   const [editingApp, setEditingApp] = useState(false);
   const [editAppError, setEditAppError] = useState('');
+  // Remove-allotment confirm step inside the edit modal.
+  // removeLock: undefined = still checking, null = can remove, string = why not.
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const [removeLock, setRemoveLock] = useState<string | null | undefined>(undefined);
+  const [removing, setRemoving] = useState(false);
 
   const token = typeof window !== 'undefined' ? sessionStorage.getItem('schoolToken') : '';
 
@@ -102,25 +125,30 @@ export default function SchoolOlympiadIdsPage() {
     setAllotSuccess(null);
     setAllotStep('details');
     setSendEmail(false);
+    setSendSms(false);
   };
   const closeAllotModal = () => {
     setAllotRow(null); setAllotName(''); setAllotGuardianName(''); setAllotPhone(''); setAllotEmail('');
     setAllotError(''); setAllotSuccess(null); setAllotStep('details');
     setSendEmail(false);
+    setSendSms(false);
   };
 
-  /** Validates the details form, then hands over to the delivery step. All four
-   *  fields are required, so email is always available as a delivery channel. */
+  /** Validates the details form, then hands over to the delivery step. Email is
+   *  optional (many families don't have one); without it, "Send by email" is
+   *  disabled and the school shares the details shown after allotment. */
   const goToDeliveryStep = () => {
     if (!allotName.trim()) { setAllotError('Student name is required'); return; }
     if (!allotGuardianName.trim()) { setAllotError('Parent/Guardian name is required'); return; }
     if (!allotPhone.trim() || allotPhone.trim().length < 10) { setAllotError('Valid phone number is required'); return; }
-    if (!allotEmail.trim()) { setAllotError('Email address is required'); return; }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(allotEmail.trim())) {
+    if (allotEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(allotEmail.trim())) {
       setAllotError('Enter a valid email address'); return;
     }
     setAllotError('');
     setSendEmail(!!allotEmail.trim());
+    // No email → SMS is the only way the details reach the family, so it starts
+    // ticked. With an email it's offered but left to the school.
+    setSendSms(!allotEmail.trim());
     setAllotStep('deliver');
   };
 
@@ -139,13 +167,14 @@ export default function SchoolOlympiadIdsPage() {
           phone: allotPhone.trim(),
           email: allotEmail.trim(),
           sendEmail,
+          sendSms,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message);
       setAllocations(prev => prev.map(a =>
         a.code === allotRow.code
-          ? { ...a, assignedName: allotName.trim(), assignedAt: new Date().toISOString(), hasAppUser: true, appUserPhone: allotPhone.trim(), appUserEmail: allotEmail.trim().toLowerCase() }
+          ? { ...a, assignedName: allotName.trim(), assignedAt: new Date().toISOString(), hasAppUser: true, appUserPhone: allotPhone.trim(), appUserEmail: allotEmail.trim().toLowerCase() || null }
           : a
       ));
       setAllotSuccess({
@@ -166,57 +195,139 @@ export default function SchoolOlympiadIdsPage() {
     }
   };
 
-  const handleUnassign = async (code: string) => {
-    if (!confirm('Remove assignment for this ID? Any app account linked to it will also be removed.')) return;
-    try {
-      const res = await fetch(`/api/school/me/olympiad-ids/${code}/assign`, {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message);
-      setAllocations(prev => prev.map(a =>
-        a.code === code ? { ...a, assignedName: null, assignedAt: null, hasAppUser: false, appUserPhone: null } : a
-      ));
-    } catch (e: any) {
-      alert(e.message);
-    }
-  };
-
   // Edit app account handlers (ALLOTTED rows)
+  const resetResendState = () => {
+    setResendStep(false); setResendJustUpdated(false);
+    setResendEmail(false); setResendSms(false);
+    setResending(false); setResendResult(null);
+  };
   const openEditAppModal = (a: Allocation) => {
-    setEditAppModal({ code: a.code });
+    setEditAppModal({
+      code: a.code, hasAppUser: !!a.hasAppUser,
+      name: a.assignedName || '', phone: a.appUserPhone || '', email: a.appUserEmail || '',
+    });
     setEditAppName(a.assignedName || '');
     setEditAppPhone(a.appUserPhone || '');
     setEditAppEmail(a.appUserEmail || '');
     setEditAppError('');
+    setConfirmRemove(false); setRemoveLock(undefined);
+    resetResendState();
   };
   const closeEditAppModal = () => {
     setEditAppModal(null); setEditAppName(''); setEditAppPhone(''); setEditAppEmail(''); setEditAppError('');
+    setConfirmRemove(false); setRemoveLock(undefined);
+    resetResendState();
   };
 
-  const handleEditApp = async () => {
+  const editAppDirty = !!editAppModal && (
+    editAppName.trim() !== editAppModal.name.trim() ||
+    editAppPhone.trim() !== editAppModal.phone.trim() ||
+    editAppEmail.trim().toLowerCase() !== editAppModal.email.trim().toLowerCase()
+  );
+
+  /** Opens the resend step. Ticks SMS by default (phone is always saved) and
+   *  email too when an address is on file. */
+  const openResendStep = (email: string, justUpdated: boolean) => {
+    setEditAppError('');
+    setResendResult(null);
+    setResendJustUpdated(justUpdated);
+    setResendSms(true);
+    setResendEmail(!!email);
+    setResendStep(true);
+  };
+
+  const handleResend = async () => {
+    const m = editAppModal!;
+    if (!resendEmail && !resendSms) { setEditAppError('Choose SMS or email'); return; }
+    setResending(true); setEditAppError('');
+    try {
+      const res = await fetch(`/api/school/me/olympiad-ids/${m.code}/send-credentials`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ sendEmail: resendEmail, sendSms: resendSms }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message);
+      setResendResult({
+        userId: data.userId, password: data.password,
+        email: data.email || null, phone: data.phone || null,
+        emailSent: !!data.emailSent, emailError: data.emailError || null,
+        smsSent: !!data.smsSent, smsError: data.smsError || null,
+      });
+    } catch (e: any) {
+      setEditAppError(e.message);
+    } finally {
+      setResending(false);
+    }
+  };
+
+  /** Saves the form. If the phone or email changed (or `thenResend` is set),
+   *  moves on to the resend step instead of closing. */
+  const handleEditApp = async (thenResend = false) => {
+    const m = editAppModal!;
+    if (!m.hasAppUser) return;
     if (!editAppName.trim()) { setEditAppError('Student name is required'); return; }
     if (!editAppPhone.trim() || editAppPhone.trim().length < 10) { setEditAppError('Valid phone number is required'); return; }
-    if (!editAppEmail.trim()) { setEditAppError('Email address is required'); return; }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editAppEmail.trim())) { setEditAppError('Enter a valid email address'); return; }
+    if (editAppEmail.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editAppEmail.trim())) { setEditAppError('Enter a valid email address'); return; }
     setEditingApp(true); setEditAppError('');
     try {
-      const res = await fetch(`/api/school/me/olympiad-ids/${editAppModal!.code}/app-account`, {
+      const res = await fetch(`/api/school/me/olympiad-ids/${m.code}/app-account`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ name: editAppName.trim(), phone: editAppPhone.trim(), email: editAppEmail.trim() }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message);
+      const savedName = editAppName.trim();
+      const savedPhone = editAppPhone.trim();
+      const savedEmail = editAppEmail.trim().toLowerCase();
       setAllocations(prev => prev.map(a =>
-        a.code === editAppModal!.code ? { ...a, assignedName: editAppName.trim(), appUserPhone: editAppPhone.trim(), appUserEmail: editAppEmail.trim().toLowerCase() } : a
+        a.code === m.code ? { ...a, assignedName: savedName, appUserPhone: savedPhone, appUserEmail: savedEmail || null } : a
+      ));
+      const contactChanged = savedPhone !== m.phone.trim() || savedEmail !== m.email.trim().toLowerCase();
+      if (contactChanged || thenResend) {
+        setEditAppModal({ ...m, name: savedName, phone: savedPhone, email: savedEmail });
+        openResendStep(savedEmail, true);
+      } else {
+        closeEditAppModal();
+      }
+    } catch (e: any) {
+      setEditAppError(e.message);
+    } finally {
+      setEditingApp(false);
+    }
+  };
+
+  // Remove allotment: first ask the server whether it is still allowed, then confirm.
+  const startRemove = () => {
+    const m = editAppModal!;
+    setConfirmRemove(true); setRemoveLock(undefined); setEditAppError('');
+    fetch(`/api/school/me/olympiad-ids/${m.code}/assign`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(r => r.ok ? r.json() : Promise.reject())
+      .then(d => setRemoveLock(d.locked ?? null))
+      .catch(() => setRemoveLock('Could not check. Please close and try again.'));
+  };
+
+  const handleRemove = async () => {
+    const m = editAppModal!;
+    setRemoving(true); setEditAppError('');
+    try {
+      const res = await fetch(`/api/school/me/olympiad-ids/${m.code}/assign`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message);
+      setAllocations(prev => prev.map(a =>
+        a.code === m.code
+          ? { ...a, assignedName: null, assignedAt: null, hasAppUser: false, appUserPhone: null, appUserEmail: null }
+          : a
       ));
       closeEditAppModal();
     } catch (e: any) {
       setEditAppError(e.message);
     } finally {
-      setEditingApp(false);
+      setRemoving(false);
     }
   };
 
@@ -426,15 +537,13 @@ export default function SchoolOlympiadIdsPage() {
                             </td>
                             <td className={TD}>{renderStatus(a)}</td>
                             <td className={`${TD} text-center`}>
-                              {a.student ? (
-                                <span className="text-[#98A1B2]">—</span>
-                              ) : a.hasAppUser || a.assignedName ? (
+                              {a.student || a.hasAppUser || a.assignedName ? (
                                 <div className="flex items-center justify-center gap-1.5">
-                                  <button onClick={() => openEditAppModal(a)} className={BTN_ICON} aria-label={`Edit details for ${a.code}`} title="Edit name, phone & email">
+                                  <button
+                                    onClick={() => openEditAppModal(a)} className={BTN_ICON} aria-label={`Edit details for ${a.code}`}
+                                    title={a.hasAppUser ? 'Edit details or remove allotment' : 'Remove allotment'}
+                                  >
                                     <Pencil size={12} />
-                                  </button>
-                                  <button onClick={() => handleUnassign(a.code)} className={`${BTN_ICON} hover:!text-[#B42323]`} aria-label={`Remove assignment for ${a.code}`} title="Remove">
-                                    <Trash2 size={12} />
                                   </button>
                                 </div>
                               ) : (
@@ -564,6 +673,23 @@ export default function SchoolOlympiadIdsPage() {
                     </span>
                   </span>
                 </label>
+                {/* Phone is mandatory on the details step, so SMS is always
+                    offerable — the route for families without an email. */}
+                <label className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 ${FOCUS} ${sendSms ? 'border-[#1559C7] bg-[#1559C7]/[0.05]' : 'border-[#E6E8EC] bg-white'}`}>
+                  <input
+                    type="checkbox" checked={sendSms}
+                    onChange={e => { setSendSms(e.target.checked); setAllotError(''); }}
+                    className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[#1559C7]"
+                  />
+                  <span className="min-w-0">
+                    <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F1B2D]">
+                      <MessageSquare size={13} className="text-[#677285]" /> Send by SMS
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11.5px] text-[#677285]">
+                      {allotPhone.trim()}
+                    </span>
+                  </span>
+                </label>
               </div>
               {allotError && (
                 <p className="flex items-center gap-1.5 text-[12px] text-[#B42323]" role="alert">
@@ -615,7 +741,7 @@ export default function SchoolOlympiadIdsPage() {
                 </div>
               </div>
               <div>
-                <label htmlFor="allot-email" className={LABEL}>Email address <span className="text-[#B42323]">*</span></label>
+                <label htmlFor="allot-email" className={LABEL}>Email address <span className="font-normal text-[#98A1B2]">(optional)</span></label>
                 <div className="relative">
                   <Mail size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#98A1B2]" />
                   <input
@@ -624,7 +750,14 @@ export default function SchoolOlympiadIdsPage() {
                     onKeyDown={e => e.key === 'Enter' && goToDeliveryStep()}
                     className={`${INPUT} pl-8`}
                   />
-                </div>              </div>
+                </div>
+                {!allotEmail.trim() && (
+                  <p className="mt-1.5 flex items-start gap-1.5 text-[11.5px] leading-snug text-[#A1530A]">
+                    <AlertCircle size={12} className="mt-[1px] flex-shrink-0" />
+                    If you skip the email, you will have to share the login details with the student yourself.
+                  </p>
+                )}
+              </div>
               {allotError && (
                 <p className="flex items-center gap-1.5 text-[12px] text-[#B42323]" role="alert">
                   <AlertCircle size={12} /> {allotError}
@@ -658,7 +791,160 @@ export default function SchoolOlympiadIdsPage() {
           onClose={closeEditAppModal}
           maxWidth="max-w-sm"
         >
+          {resendResult ? (
+            <div className="space-y-4 p-5 text-center">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-full bg-[#1D7A3A]/10">
+                <CheckCircle2 className="h-6 w-6 text-[#1D7A3A]" />
+              </div>
+              <div>
+                <p className="text-[14.5px] font-semibold text-[#0F1B2D]">New login details created</p>
+                <p className="mt-0.5 text-[12px] text-[#677285]">The old password no longer works</p>
+              </div>
+              <dl className="space-y-1.5 rounded-lg border border-[#E6E8EC] bg-[#F8F9FB] p-3 text-left">
+                {[
+                  ['Olympiad ID', editAppModal.code],
+                  ['User ID', resendResult.userId],
+                  ['Password', resendResult.password],
+                ].map(([k, v]) => (
+                  <div key={k} className="flex items-center justify-between gap-3 text-[12px]">
+                    <dt className="text-[#677285]">{k}</dt>
+                    <dd className="select-all font-mono font-semibold text-[#0F1B2D]">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <div className="space-y-1.5">
+                {(resendResult.smsSent || resendResult.smsError) && (
+                  resendResult.smsSent ? (
+                    <p className="flex items-start gap-1.5 rounded-lg bg-[#1D7A3A]/10 px-3 py-2 text-left text-[12px] text-[#1D7A3A]">
+                      <CheckCircle2 size={13} className="mt-0.5 flex-shrink-0" />
+                      Sent by SMS to {resendResult.phone}.
+                    </p>
+                  ) : (
+                    <p className="flex items-start gap-1.5 rounded-lg bg-[#B42323]/10 px-3 py-2 text-left text-[12px] text-[#B42323]">
+                      <AlertCircle size={13} className="mt-0.5 flex-shrink-0" />
+                      Could not send SMS ({resendResult.smsError || 'gateway error'}).
+                    </p>
+                  )
+                )}
+                {(resendResult.emailSent || resendResult.emailError) && (
+                  resendResult.emailSent ? (
+                    <p className="flex items-start gap-1.5 rounded-lg bg-[#1D7A3A]/10 px-3 py-2 text-left text-[12px] text-[#1D7A3A]">
+                      <CheckCircle2 size={13} className="mt-0.5 flex-shrink-0" />
+                      Emailed to {resendResult.email}.
+                    </p>
+                  ) : (
+                    <p className="flex items-start gap-1.5 rounded-lg bg-[#B42323]/10 px-3 py-2 text-left text-[12px] text-[#B42323]">
+                      <AlertCircle size={13} className="mt-0.5 flex-shrink-0" />
+                      Could not send email ({resendResult.emailError || 'mail error'}).
+                    </p>
+                  )
+                )}
+                {!resendResult.smsSent && !resendResult.emailSent && (
+                  <p className="rounded-lg bg-[#F8F9FB] px-3 py-2 text-left text-[12px] text-[#475265]">
+                    Nothing reached the student — note these details down and share them manually.
+                  </p>
+                )}
+              </div>
+              <button onClick={closeEditAppModal} className={`cursor-pointer ${BTN_PRIMARY} w-full`}>Done</button>
+            </div>
+          ) : resendStep ? (
+          <div className="space-y-3 p-5">
+            {resendJustUpdated && (
+              <p className="flex items-center gap-1.5 rounded-lg bg-[#1D7A3A]/10 px-3 py-2 text-[12px] text-[#1D7A3A]">
+                <CheckCircle2 size={13} className="flex-shrink-0" /> Details updated.
+              </p>
+            )}
+            <p className="text-[12.5px] leading-snug text-[#475265]">
+              Send new login details to {editAppModal.name || 'the student'}?
+            </p>
+            <div className="space-y-2">
+              <label className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 ${FOCUS} ${resendSms ? 'cursor-pointer border-[#1559C7] bg-[#1559C7]/[0.05]' : 'cursor-pointer border-[#E6E8EC] bg-white'}`}>
+                <input
+                  type="checkbox" checked={resendSms}
+                  onChange={e => { setResendSms(e.target.checked); setEditAppError(''); }}
+                  className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[#1559C7]"
+                />
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F1B2D]">
+                    <MessageSquare size={13} className="text-[#677285]" /> Send by SMS
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11.5px] text-[#677285]">{editAppModal.phone}</span>
+                </span>
+              </label>
+              <label className={`flex items-start gap-2.5 rounded-lg border px-3 py-2.5 ${FOCUS} ${!editAppModal.email ? 'cursor-not-allowed border-[#E6E8EC] bg-[#F8F9FB] opacity-70' : resendEmail ? 'cursor-pointer border-[#1559C7] bg-[#1559C7]/[0.05]' : 'cursor-pointer border-[#E6E8EC] bg-white'}`}>
+                <input
+                  type="checkbox" checked={resendEmail} disabled={!editAppModal.email}
+                  onChange={e => { setResendEmail(e.target.checked); setEditAppError(''); }}
+                  className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[#1559C7] disabled:cursor-not-allowed"
+                />
+                <span className="min-w-0">
+                  <span className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F1B2D]">
+                    <Mail size={13} className="text-[#677285]" /> Send by email
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11.5px] text-[#677285]">
+                    {editAppModal.email || 'No email address saved'}
+                  </span>
+                </span>
+              </label>
+            </div>
+            <p className="rounded-lg border border-[#A1530A]/25 bg-[#A1530A]/[0.08] px-3 py-2 text-[12px] leading-snug text-[#A1530A]">
+              A new password will be created. The old password stops working, and the student sets their own on first login.
+            </p>
+            {editAppError && (
+              <p className="flex items-center gap-1.5 text-[12px] text-[#B42323]" role="alert">
+                <AlertCircle size={12} /> {editAppError}
+              </p>
+            )}
+            <div className="flex gap-2 pt-1">
+              <button
+                onClick={resendJustUpdated ? closeEditAppModal : () => { setResendStep(false); setEditAppError(''); }}
+                disabled={resending}
+                className={`cursor-pointer ${BTN_SECONDARY} flex-1`}
+              >
+                {resendJustUpdated ? 'Skip' : 'Back'}
+              </button>
+              <button onClick={handleResend} disabled={resending} className={`cursor-pointer ${BTN_PRIMARY} flex-1`}>
+                {resending ? <Loader2 size={14} className="animate-spin" /> : <MessageSquare size={14} />}
+                Send
+              </button>
+            </div>
+          </div>
+          ) : confirmRemove ? (
           <div className="space-y-3.5 p-5">
+            <p className="text-[13.5px] font-semibold text-[#0F1B2D]">Remove this allotment?</p>
+            <ul className="list-disc space-y-1 pl-4 text-[12.5px] leading-snug text-[#475265]">
+              <li>The ID goes back to <b>Pending</b>, so you can allot it to the right student.</li>
+              <li>The student&apos;s app login (User ID + password) keeps working, but only as a general app account, no longer linked to this Olympiad ID.</li>
+            </ul>
+            {removeLock === undefined ? (
+              <p className="flex items-center gap-1.5 text-[12px] text-[#677285]">
+                <Loader2 size={12} className="animate-spin" /> Checking whether it can be removed…
+              </p>
+            ) : removeLock ? (
+              <p className="flex items-start gap-1.5 rounded-lg bg-[#F8F9FB] px-3 py-2 text-[12px] leading-snug text-[#475265]">
+                <Lock size={12} className="mt-[2px] flex-shrink-0" /> {removeLock}
+              </p>
+            ) : null}
+            {editAppError && (
+              <p className="flex items-center gap-1.5 text-[12px] text-[#B42323]" role="alert">
+                <AlertCircle size={12} /> {editAppError}
+              </p>
+            )}
+            <div className="flex gap-2">
+              <button onClick={() => { setConfirmRemove(false); setEditAppError(''); }} className={`cursor-pointer ${BTN_SECONDARY} flex-1`}>Back</button>
+              <button
+                onClick={handleRemove}
+                disabled={removing || removeLock !== null}
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[#B42323] px-3 py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#9A1D1D] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {removing ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+                Remove allotment
+              </button>
+            </div>
+          </div>
+          ) : (
+          <div className="space-y-3.5 p-5">
+            {editAppModal.hasAppUser && (<>
             <div>
               <label htmlFor="edit-name" className={LABEL}>Student name</label>
               <input
@@ -680,7 +966,7 @@ export default function SchoolOlympiadIdsPage() {
               </div>
             </div>
             <div>
-              <label htmlFor="edit-email" className={LABEL}>Email address</label>
+              <label htmlFor="edit-email" className={LABEL}>Email address <span className="font-normal text-[#98A1B2]">(optional)</span></label>
               <div className="relative">
                 <Mail size={13} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#98A1B2]" />
                 <input
@@ -691,22 +977,53 @@ export default function SchoolOlympiadIdsPage() {
                 />
               </div>
             </div>
+            </>)}
             {editAppError && (
               <p className="flex items-center gap-1.5 text-[12px] text-[#B42323]" role="alert">
                 <AlertCircle size={12} /> {editAppError}
               </p>
             )}
-            <p className="rounded-lg border border-[#A1530A]/25 bg-[#A1530A]/[0.08] px-3 py-2 text-[12px] leading-snug text-[#A1530A]">
-              This updates the student&apos;s app account. The login password stays unchanged.
-            </p>
+            {editAppModal.hasAppUser && (
+              <p className="rounded-lg border border-[#A1530A]/25 bg-[#A1530A]/[0.08] px-3 py-2 text-[12px] leading-snug text-[#A1530A]">
+                This updates the student&apos;s app account. The login password stays unchanged.
+              </p>
+            )}
+            {!editAppModal.hasAppUser && (
+              <p className="text-[12.5px] leading-snug text-[#475265]">
+                Allotted the wrong student? Remove this allotment and allot the ID again.
+              </p>
+            )}
             <div className="flex gap-2">
               <button onClick={closeEditAppModal} className={`cursor-pointer ${BTN_SECONDARY} flex-1`}>Cancel</button>
-              <button onClick={handleEditApp} disabled={editingApp} className={`cursor-pointer ${BTN_PRIMARY} flex-1`}>
-                {editingApp ? <Loader2 size={14} className="animate-spin" /> : <Pencil size={14} />}
-                Update
-              </button>
+              {editAppModal.hasAppUser && (
+                <button
+                  onClick={() => handleEditApp()}
+                  disabled={editingApp}
+                  className={`cursor-pointer ${BTN_PRIMARY} flex-1`}
+                >
+                  {editingApp ? <Loader2 size={14} className="animate-spin" /> : <Pencil size={14} />}
+                  Update
+                </button>
+              )}
             </div>
+            {editAppModal.hasAppUser && (
+              <button
+                onClick={() => editAppDirty ? handleEditApp(true) : openResendStep(editAppModal.email, false)}
+                disabled={editingApp}
+                className={`cursor-pointer ${BTN_SECONDARY} w-full`}
+              >
+                <MessageSquare size={13} />
+                {editAppDirty ? 'Update & send new login details' : 'Send new login details'}
+              </button>
+            )}
+            <button
+              onClick={startRemove}
+              className={`flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[#B42323]/30 px-3 py-2 text-[12.5px] font-semibold text-[#B42323] transition-colors hover:bg-[#B42323]/[0.06] ${FOCUS}`}
+            >
+              <Trash2 size={13} /> Remove allotment
+            </button>
           </div>
+          )}
         </ModalShell>
       )}
     </div>

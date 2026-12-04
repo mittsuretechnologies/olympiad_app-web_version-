@@ -1,11 +1,15 @@
 import { NextResponse } from 'next/server';
 import { captionTagsAbuseMessage } from '@/lib/profanity';
 import { prisma } from '@/lib/prisma';
+import { inactiveSchoolResponse } from '@/lib/auth-guard';
 import { verify } from 'jsonwebtoken';
 import { hasMittfestTag } from '@/lib/mittfest';
+import { isMittfestCheckboxEnabled } from '@/lib/mittfestSettings';
 import { schoolAutoTags, mainCategoryTag, mergeTags } from '@/lib/videoAutoTags';
 import { getJwtSecret } from '@/lib/jwt-secret';
 import { olympiadSlotOf, resolveSchoolStudent, slotsForStudent } from '@/lib/olympiadSlots';
+import { checkOlympiadCategory } from '@/lib/uploadCategories';
+import { olympiadClosedResponse, olympiadEntryStatus } from '@/lib/olympiadEntryClose';
 
 const JWT_SECRET = getJwtSecret();
 
@@ -38,6 +42,8 @@ export async function POST(request: Request) {
     if (!school) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const blocked = await inactiveSchoolResponse(school.id);
+    if (blocked) return blocked;
 
     const { studentId, videoUrl, thumbnailUrl, caption, category, subCategory, tags, isPublic, isMittfest } =
       await request.json();
@@ -58,11 +64,15 @@ export async function POST(request: Request) {
 
     const schoolRow = await prisma.school.findUnique({
       where: { id: school.id },
-      select: { id: true, name: true, city: true, district: true, state: true, olympiadId: true, isActive: true },
+      select: { id: true, name: true, city: true, district: true, state: true, olympiadId: true, isActive: true, sheetReceivedDate: true },
     });
     if (!schoolRow || !schoolRow.isActive) {
       return NextResponse.json({ error: 'This school account is not active.' }, { status: 403 });
     }
+    // Everything uploaded here is an Olympiad video, so the close-off (answer
+    // sheets received + 10 days) blocks this route entirely once it passes.
+    const closed = olympiadClosedResponse(olympiadEntryStatus(schoolRow.sheetReceivedDate));
+    if (closed) return closed;
 
     const student = await resolveSchoolStudent(school.id, String(studentId));
     if (!student) {
@@ -77,6 +87,12 @@ export async function POST(request: Request) {
         { status: 400 },
       );
     }
+    // An option of that category offered to the student's class — the same
+    // check the student's own app upload gets.
+    const categoryProblem = await checkOlympiadCategory(category, subCategory, {
+      classCode: student.classCode, olympiadCode: student.olympiadCode,
+    });
+    if (categoryProblem) return NextResponse.json({ error: categoryProblem }, { status: 400 });
 
     const slots = await slotsForStudent(student);
     const used = slot === 'A' ? slots.slotA : slots.slotB;
@@ -113,7 +129,8 @@ export async function POST(request: Request) {
         isEvaluation: true,
         // The school can tick "for MittFest" on the student's behalf (same as the
         // student's own upload form); a #mittfest hashtag counts too.
-        isMittfest: Boolean(isMittfest) || hasMittfestTag(tags),
+        // The tick only counts while a SuperAdmin has the checkbox switched on.
+        isMittfest: (Boolean(isMittfest) && await isMittfestCheckboxEnabled()) || hasMittfestTag(tags),
         olympiadVisibility: wantsPublic ? 'public' : 'private',
         uploaderType: 'SCHOOL',
         uploadedBySchoolId: schoolRow.id,
@@ -135,6 +152,8 @@ export async function GET(request: Request) {
     if (!school) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
+    const blocked = await inactiveSchoolResponse(school.id);
+    if (blocked) return blocked;
 
     const videos = await prisma.video.findMany({
       where: { uploaderType: 'SCHOOL', student: { allocation: { schoolId: school.id } }, deletedAt: null },
