@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Bell, Award, Contact, Megaphone, CheckCheck, type LucideIcon } from 'lucide-react';
+import { Bell, Award, Contact, Megaphone, CheckCheck, XCircle, Upload, type LucideIcon } from 'lucide-react';
 
 interface Item {
   id: string;
@@ -18,6 +18,8 @@ const TYPE_ICON: Record<string, LucideIcon> = {
   PASSPORTS_RELEASED: Award,
   OLYMPIAD_IDS_ADDED: Contact,
   ANNOUNCEMENT: Megaphone,
+  OLYMPIAD_VIDEO_CANCELLED: XCircle,
+  OLYMPIAD_REUPLOAD: Upload,
 };
 
 const POLL_MS = 60_000;
@@ -35,7 +37,7 @@ function timeAgo(iso: string) {
 
 /**
  * The School Panel bell: messages from the Mittmee team and system events
- * (passports released, new Olympiad IDs). Unread count on the bell; clicking a
+ * (passports released, new Olympiad IDs, a cancelled Olympiad video). Unread count on the bell; clicking a
  * notification marks it read and opens the page it points to.
  */
 // align: which edge of the bell the list lines up with. 'right' (default) opens
