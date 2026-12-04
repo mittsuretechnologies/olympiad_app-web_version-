@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { useState, useRef, useEffect, Suspense } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Upload, Video, X, CheckCircle2, AlertCircle, User, Music, Palette,
   ChevronDown, Lock, RefreshCw, Globe, EyeOff, Mic, School, Sparkles, Hash, Plus, Info, Crop,
@@ -60,7 +60,16 @@ function Section({ title, required, children, muted }: {
   );
 }
 
+// useSearchParams needs a Suspense boundary above it.
 export default function UploadVideoPage() {
+  return (
+    <Suspense fallback={null}>
+      <UploadVideoForm />
+    </Suspense>
+  );
+}
+
+function UploadVideoForm() {
   const [mode, setMode]                       = useState<Mode>('student');
   const isOwn = mode === 'own';
   const [students, setStudents]               = useState<Student[]>([]);
@@ -126,6 +135,26 @@ export default function UploadVideoPage() {
       .then(setStudents)
       .finally(() => setLoadingStudents(false));
   }, [token]);
+
+  // ?student=<id>: opened from a "upload a new Olympiad video" notification,
+  // so that student is already chosen. Handled once, then dropped from the URL
+  // (so the same notification works again).
+  const wantedStudent = useSearchParams().get('student');
+  useEffect(() => {
+    if (!wantedStudent || loadingStudents) return;
+    if (uploadState === 'uploading' || uploadState === 'saving') return;
+    const found = students.find(s => s.id === wantedStudent);
+    if (found) {
+      if (selectedStudent?.id !== found.id || isOwn || uploadState === 'done') {
+        reset();
+        setMode('student');
+        // A copy, so its slots are fetched again even if it was already chosen.
+        setSelectedStudent({ ...found });
+      }
+    }
+    router.replace('/school/upload-video');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wantedStudent, loadingStudents]);
 
   // Fetch slots whenever student changes
   useEffect(() => {

@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { requireRole, requireModule, requireAdmin } from '@/lib/auth-guard';
 import { recordAuditLog } from '@/lib/audit-log';
 import { createNotification, notifyFollowersOfNewVideo } from '@/lib/notifications';
+import { notifyOlympiadRejection } from '@/lib/olympiadRejection';
 import { ensureSchoolAccount } from '@/lib/schoolAccount';
 import { OLYMPIAD_CAT_A_LABEL, OLYMPIAD_CAT_B_LABEL, OLYMPIAD_CAT_A_SUBS, OLYMPIAD_CAT_B_SUBS } from '@/lib/olympiad-categories';
 import { currentGroupLabel, isAllowedCategory } from '@/lib/moderationCategories';
@@ -90,6 +91,7 @@ async function moderationConflict(videoId: string, userId: string) {
 type StatusNotifyVideo = {
   id: string; appUserId: string | null; uploadedBySchoolId: string | null;
   caption: string | null; category: string | null; subCategory: string | null;
+  isEvaluation: boolean; studentId: string | null;
 };
 
 // Tells the student (when they have an app account) and, for a video a school
@@ -100,6 +102,10 @@ async function notifyVideoStatus(
   status: 'APPROVED' | 'REJECTED',
   rejectionReason?: string | null,
 ) {
+  // A rejected Olympiad video has its own notifications (cancelled + upload a
+  // new one), to the student and, if it uploaded the video, the school.
+  if (status === 'REJECTED' && await notifyOlympiadRejection(video, rejectionReason)) return;
+
   if (video.appUserId) {
     await createNotification(buildVideoStatusNotification(video, status, rejectionReason));
   }
@@ -186,6 +192,13 @@ export async function GET(request: Request) {
     const category  = searchParams.get('category') || undefined;
     const uploaderT = searchParams.get('uploaderType') || undefined;
     const search    = searchParams.get('search')?.trim() || undefined;
+    const content   = searchParams.get('content') || undefined;
+    // Paging: with ?limit=N the list comes back N at a time, newest first,
+    // and `nextCursor` (createdAt|id of the last row sent) fetches the next
+    // batch. Without limit the whole list is returned, as before.
+    const limitRaw  = Number(searchParams.get('limit'));
+    const limit     = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(Math.floor(limitRaw), 200) : undefined;
+    const cursorRaw = searchParams.get('cursor');
 
     // ── Counts for all three statuses (always returned) ──────────────────────
     // User-deleted videos are excluded — they're retained in the DB for
@@ -197,9 +210,15 @@ export async function GET(request: Request) {
       prisma.video.count({ where: { status: 'APPROVED', deletedAt: null } }),
       prisma.video.count({ where: { status: 'REJECTED', deletedAt: null } }),
     ]);
+    const counts = { PENDING: pendingCount, APPROVED: approvedCount, REJECTED: rejectedCount };
+
+    // The moderation page polls only the tab counts; the list itself is
+    // reloaded when they change.
+    if (searchParams.get('countsOnly') === '1') return NextResponse.json({ counts });
 
     // ── Build where clause ────────────────────────────────────────────────────
     const where: Record<string, any> = { deletedAt: null };
+    const and: Record<string, any>[] = [];
     if (status && ['PENDING', 'APPROVED', 'REJECTED'].includes(status)) where.status = status;
     // "cat:<name>" filters on the main category (e.g. School Activity, whose
     // "Other" sub would otherwise match Talent's); a bare value is a sub-category.
@@ -207,8 +226,67 @@ export async function GET(request: Request) {
     else if (category) where.subCategory = { equals: category, mode: 'insensitive' };
     if (uploaderT && ['STUDENT', 'VIEWER'].includes(uploaderT)) where.uploaderType = uploaderT;
 
+    // Content-type chips (same rules the page used to apply in the browser).
+    if (content === 'MITTFEST') where.isMittfest = true;
+    else if (content === 'OLYMPIAD') where.isEvaluation = true;
+    else if (content === 'INFLUENCER') where.isInfluencer = true;
+    else if (content === 'STATE') where.competitionStage = 'STATE';
+    else if (content === 'GENERAL') {
+      where.isMittfest = false;
+      where.isEvaluation = false;
+      and.push({ OR: [{ competitionStage: null }, { competitionStage: { not: 'STATE' } }] });
+    }
+
+    // Search runs in the database when the list is paged, so it covers every
+    // video, not just the batches already loaded. Video has no relation to
+    // AppUser, so matching app users are looked up first.
+    if (search && limit) {
+      const q = { contains: search, mode: 'insensitive' as const };
+      const schoolCodes = await prisma.olympiadIdAllocation.findMany({
+        where: { school: { name: q } }, select: { code: true }, take: 5000,
+      });
+      const matchedUsers = await prisma.appUser.findMany({
+        where: {
+          OR: [
+            { userId: q },
+            { olympiadId: q },
+            { generalSchool: { name: q } },
+            { schoolRef: { name: q } },
+            ...(schoolCodes.length ? [{ olympiadId: { in: schoolCodes.map(c => c.code) } }] : []),
+          ],
+        },
+        select: { id: true },
+        take: 5000,
+      });
+      and.push({
+        OR: [
+          { caption: q },
+          { tags: q },
+          { subCategory: q },
+          { category: q },
+          { student: { name: q } },
+          { student: { olympiadCode: q } },
+          { student: { allocation: { school: { name: q } } } },
+          ...(matchedUsers.length ? [{ appUserId: { in: matchedUsers.map(u => u.id) } }] : []),
+        ],
+      });
+    }
+
+    // Keyset paging: rows strictly after the cursor in (createdAt desc, id desc)
+    // order, so approving/removing videos never shifts the next batch.
+    if (limit && cursorRaw) {
+      const sep = cursorRaw.lastIndexOf('|');
+      const at = new Date(cursorRaw.slice(0, sep));
+      const id = cursorRaw.slice(sep + 1);
+      if (sep > 0 && !Number.isNaN(at.getTime()) && id) {
+        and.push({ OR: [{ createdAt: { lt: at } }, { createdAt: at, id: { lt: id } }] });
+      }
+    }
+    if (and.length) where.AND = and;
+
     const videos = await prisma.video.findMany({
       where,
+      ...(limit ? { take: limit + 1 } : {}),
       include: {
         student: {
           select: {
@@ -227,8 +305,14 @@ export async function GET(request: Request) {
         // already scored (the POST below refuses those anyway).
         _count: { select: { evaluations: true } },
       },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
+
+    // One extra row was fetched to tell whether another batch exists.
+    const hasMore = Boolean(limit && videos.length > limit);
+    if (hasMore) videos.length = limit!;
+    const last = videos[videos.length - 1];
+    const nextCursor = hasMore && last ? `${last.createdAt.toISOString()}|${last.id}` : null;
 
     // ── Resolve appUser info ──────────────────────────────────────────────────
     const appUserIds = [...new Set(
@@ -294,7 +378,7 @@ export async function GET(request: Request) {
     });
 
     // ── Client-side search filter (name / olympiadCode / caption) ─────────────
-    if (search) {
+    if (search && !limit) {
       const q = search.toLowerCase();
       normalized = normalized.filter(v =>
         v.caption?.toLowerCase().includes(q) ||
@@ -312,7 +396,8 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       videos: normalized,
-      counts: { PENDING: pendingCount, APPROVED: approvedCount, REJECTED: rejectedCount },
+      counts,
+      nextCursor,
     });
   } catch (error: any) {
     console.error('Fetch videos error:', error);
@@ -611,6 +696,7 @@ export async function POST(request: Request) {
         select: {
           id: true, status: true, rejectionReason: true,
           appUserId: true, uploadedBySchoolId: true, caption: true, category: true, subCategory: true,
+          isEvaluation: true, studentId: true,
         },
       });
 

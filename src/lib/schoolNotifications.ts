@@ -2,7 +2,8 @@ import { prisma } from '@/lib/prisma';
 
 const CHUNK = 1000;
 
-export type SchoolNotificationType = 'PASSPORTS_RELEASED' | 'OLYMPIAD_IDS_ADDED' | 'ANNOUNCEMENT';
+export type SchoolNotificationType =
+  'PASSPORTS_RELEASED' | 'OLYMPIAD_IDS_ADDED' | 'ANNOUNCEMENT' | 'OLYMPIAD_VIDEO_CANCELLED' | 'OLYMPIAD_REUPLOAD';
 
 interface NotificationInput {
   type: SchoolNotificationType;

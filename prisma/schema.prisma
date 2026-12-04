@@ -629,6 +629,29 @@ model AppUsageSession {
   @@schema("public")
 }
 
+// One screen visit inside an app usage session (Reports → App Tab Activity):
+// the screen (route name, or a pop-up like Notifications / VideoPlayer) and the
+// time spent on it, split active / idle like the session itself. `seq` is the
+// visit's place in the session, so the order — the path through the app — is
+// kept. Sent with the session by the app's usage tracker (POST /api/app/usage).
+model AppScreenVisit {
+  id         String   @id @default(uuid())
+  deviceId   String
+  sessionId  String
+  seq        Int
+  appUserId  String?
+  screen     String
+  enteredAt  DateTime
+  activeMs   Int
+  idleMs     Int
+  receivedAt DateTime @default(now())
+
+  @@unique([deviceId, sessionId, seq])
+  @@index([enteredAt])
+  @@index([appUserId, enteredAt])
+  @@schema("public")
+}
+
 model AppUser {
   id                     String          @id @default(uuid())
   userId                 String          @unique
@@ -1378,6 +1401,45 @@ model HomeLayoutItem {
 // Everything visual lives in `config` (validated + normalised by
 // appThemeConfigSchema) so new knobs can be added without a migration, and
 // older app builds simply ignore keys they don't know.
+// Binku module (Dashboard → Binku): scheduled looks for Binku, the 3D bear in the
+// Mittmee app — greeting, sky picture, sparkles and festival decorations. Works
+// like AppTheme but only ever touches Binku. Live = isActive and inside its
+// optional start/end window; highest priority wins. No live look = Binku's
+// built-in look. Whether Binku shows on Home at all is AppSetting
+// "binku.showOnHome".
+model BinkuTheme {
+  id        String    @id @default(uuid())
+  name      String
+  isActive  Boolean   @default(false)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  priority  Int       @default(0)
+  config    Json
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([isActive, startsAt, endsAt])
+  @@schema("public")
+}
+
+// One Binku "come back and play" reminder that appeared on a child's phone (the phone shows them by
+// itself and reports them the next time the app opens), and how the child came back, if they did:
+// 'tap' (tapped it), 'rhymes' / 'repeat' (its buttons) or 'returned' (opened the app themselves within a day).
+model BinkuReminderEvent {
+  id           String    @id @default(uuid())
+  appUserId    String
+  messageIndex Int
+  title        String
+  shownAt      DateTime
+  openedAt     DateTime?
+  openedVia    String?
+  createdAt    DateTime  @default(now())
+
+  @@unique([appUserId, shownAt, messageIndex])
+  @@index([shownAt])
+  @@schema("public")
+}
+
 model AppTheme {
   id        String           @id @default(uuid())
   name      String
@@ -1775,6 +1837,50 @@ model DistrictForward {
   forwardedBy     String?
 
   @@index([schoolId])
+  @@schema("public")
+}
+
+// A rhyme Binku sings in the Mittmee app (Dashboard → Binku → Rhymes): one recording, sung start to finish.
+// `builtin`: one of the recordings inside the app (its id in Components/binku/rhymes/rhymes.config.js);
+// otherwise `audioUrl`, a recording uploaded here. An uploaded recording on a built-in rhyme replaces it.
+model BinkuRhyme {
+  id          String   @id @default(uuid())
+  title       String
+  language    String // 'english' | 'hindi'
+  icon        String // an emoji on its card
+  glow        String // '#RRGGBB': its card glows in it while he sings
+  builtin     String?  @unique
+  audioUrl    String?
+  durationSec Float?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([language, isActive, sortOrder])
+  @@schema("public")
+}
+
+// A topic in Learn with Me in the Mittmee app (Dashboard → Binku → Learn): a tile in the picker, and a song
+// Binku sings with a card in his speech cloud for each thing sung (`cards`: [{id, big, word, imageUrl,
+// color, at}], `at` the second it is sung). `builtin`: Alphabets or Counting, made inside the app (only
+// their name, order and being shown change here). `palette`: the tile's colours {fill, rim, deep, button, color}.
+model BinkuLearnTopic {
+  id          String   @id @default(uuid())
+  title       String
+  builtin     String?  @unique
+  palette     Json
+  imageUrl    String?
+  audioUrl    String?
+  durationSec Float?
+  cards       Json     @default("[]")
+  comingSoon  Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
   @@schema("public")
 }
 
