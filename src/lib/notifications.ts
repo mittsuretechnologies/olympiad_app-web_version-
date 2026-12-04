@@ -5,8 +5,8 @@ import { sendPushToUsers } from '@/lib/push';
 // Not awaited: a slow or failing Firebase call must never hold up (or break)
 // the like / approval / follow that triggered it. `type` and `videoId` tell
 // the app which screen to open when the push is tapped.
-function push(userIds: string[], title: string, body: string, type: string, videoId?: string | null) {
-  void sendPushToUsers(userIds, { title, body, data: { type, ...(videoId ? { videoId } : {}) } });
+function push(userIds: string[], title: string, body: string, type: string, videoId?: string | null, link?: string | null) {
+  void sendPushToUsers(userIds, { title, body, data: { type, ...(videoId ? { videoId } : {}), ...(link ? { link } : {}) } });
 }
 
 interface CreateNotificationInput {
@@ -15,6 +15,8 @@ interface CreateNotificationInput {
   title: string;
   message: string;
   videoId?: string | null;
+  // What tapping it opens in the app (app://Upload…).
+  link?: string | null;
 }
 
 // Fire-and-forget-safe: awaited by callers, but a notification failure never
@@ -28,9 +30,10 @@ export async function createNotification(entry: CreateNotificationInput) {
         title:   entry.title,
         message: entry.message,
         videoId: entry.videoId ?? null,
+        link:    entry.link ?? null,
       },
     });
-    push([entry.userId], entry.title, entry.message, entry.type, entry.videoId);
+    push([entry.userId], entry.title, entry.message, entry.type, entry.videoId, entry.link);
   } catch (error) {
     console.error('Failed to create notification:', error, entry);
   }

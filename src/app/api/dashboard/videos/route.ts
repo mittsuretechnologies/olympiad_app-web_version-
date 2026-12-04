@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { requireRole, requireModule, requireAdmin } from '@/lib/auth-guard';
 import { recordAuditLog } from '@/lib/audit-log';
 import { createNotification, notifyFollowersOfNewVideo } from '@/lib/notifications';
+import { notifyOlympiadRejection } from '@/lib/olympiadRejection';
 import { ensureSchoolAccount } from '@/lib/schoolAccount';
 import { OLYMPIAD_CAT_A_LABEL, OLYMPIAD_CAT_B_LABEL, OLYMPIAD_CAT_A_SUBS, OLYMPIAD_CAT_B_SUBS } from '@/lib/olympiad-categories';
 import { currentGroupLabel, isAllowedCategory } from '@/lib/moderationCategories';
@@ -90,6 +91,7 @@ async function moderationConflict(videoId: string, userId: string) {
 type StatusNotifyVideo = {
   id: string; appUserId: string | null; uploadedBySchoolId: string | null;
   caption: string | null; category: string | null; subCategory: string | null;
+  isEvaluation: boolean; studentId: string | null;
 };
 
 // Tells the student (when they have an app account) and, for a video a school
@@ -100,6 +102,10 @@ async function notifyVideoStatus(
   status: 'APPROVED' | 'REJECTED',
   rejectionReason?: string | null,
 ) {
+  // A rejected Olympiad video has its own notifications (cancelled + upload a
+  // new one), to the student and, if it uploaded the video, the school.
+  if (status === 'REJECTED' && await notifyOlympiadRejection(video, rejectionReason)) return;
+
   if (video.appUserId) {
     await createNotification(buildVideoStatusNotification(video, status, rejectionReason));
   }
@@ -611,6 +617,7 @@ export async function POST(request: Request) {
         select: {
           id: true, status: true, rejectionReason: true,
           appUserId: true, uploadedBySchoolId: true, caption: true, category: true, subCategory: true,
+          isEvaluation: true, studentId: true,
         },
       });
 
