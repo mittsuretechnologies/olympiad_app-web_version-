@@ -14,7 +14,7 @@ import { prisma } from '@/lib/prisma';
 import { loadCategoriesSafe } from '@/lib/uploadCategories';
 import { olympiadSlotOf } from '@/lib/olympiadSlots';
 import { olympiadEntryStatus } from '@/lib/olympiadEntryClose';
-import type { RejectedFollowUpRow, UploadSource, FollowUpStage, ContactPerson } from '@/lib/rejectedFollowUp';
+import type { RejectedFollowUpRow, UploadSource, FollowUpStage, ContactPerson, StudentOtherVideo } from '@/lib/rejectedFollowUp';
 
 const CHUNK = 5000;
 
@@ -209,4 +209,63 @@ export async function loadRejectedFollowUps(videoIds?: string[]): Promise<Reject
   });
 
   return rows.sort((a, b) => b.rejectedAt.localeCompare(a.rejectedAt));
+}
+
+/**
+ * The student's other Olympiad videos (any status, newest first), so the
+ * person following up can watch what else they sent. The student is matched
+ * through their Olympiad ID across both accounts (app + web), and through the
+ * video's own account when there is no Olympiad ID.
+ */
+export async function loadStudentOtherVideos(videoId: string, limit = 20): Promise<StudentOtherVideo[]> {
+  const video = await prisma.video.findUnique({
+    where: { id: videoId },
+    select: { appUserId: true, studentId: true },
+  });
+  if (!video) return [];
+
+  const [appUser, student] = await Promise.all([
+    video.appUserId ? prisma.appUser.findUnique({ where: { id: video.appUserId }, select: { olympiadId: true } }) : null,
+    video.studentId ? prisma.student.findUnique({ where: { id: video.studentId }, select: { olympiadCode: true } }) : null,
+  ]);
+  const code = appUser?.olympiadId || student?.olympiadCode || null;
+
+  const [linkedUsers, linkedStudents] = code
+    ? await Promise.all([
+        prisma.appUser.findMany({ where: { olympiadId: code }, select: { id: true } }),
+        prisma.student.findMany({ where: { olympiadCode: code }, select: { id: true } }),
+      ])
+    : [[], []];
+  const appUserIds = uniq([video.appUserId, ...linkedUsers.map(u => u.id)]);
+  const studentIds = uniq([video.studentId, ...linkedStudents.map(s => s.id)]);
+  if (appUserIds.length === 0 && studentIds.length === 0) return [];
+
+  const others = await prisma.video.findMany({
+    where: {
+      isEvaluation: true, deletedAt: null, id: { not: videoId },
+      OR: [
+        ...(appUserIds.length ? [{ appUserId: { in: appUserIds } }] : []),
+        ...(studentIds.length ? [{ studentId: { in: studentIds } }] : []),
+      ],
+    },
+    select: {
+      id: true, videoUrl: true, thumbnailUrl: true, category: true, subCategory: true, caption: true,
+      status: true, rejectionReason: true, createdAt: true, uploaderType: true,
+    },
+    orderBy: { createdAt: 'desc' },
+    take: limit,
+  });
+
+  return others.map(o => ({
+    videoId: o.id,
+    videoUrl: o.videoUrl,
+    thumbnailUrl: o.thumbnailUrl,
+    category: o.category,
+    subCategory: o.subCategory,
+    caption: o.caption,
+    status: String(o.status),
+    rejectionReason: o.rejectionReason,
+    uploadedAt: o.createdAt.toISOString(),
+    bySchool: o.uploaderType === 'SCHOOL',
+  }));
 }

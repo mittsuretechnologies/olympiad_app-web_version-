@@ -102,6 +102,9 @@ const REJECTION_TEMPLATES = [
   'Inappropriate content detected.',
   'Wrong category submitted.',
   'Already Uploaded.',
+  'Same video in both categories.',
+  'Same talent in both categories.',
+  'Video uploaded of incorrect student.',
 ];
 
 // ─── Preview modal building blocks ────────────────────────────────────────────
@@ -473,6 +476,19 @@ export default function VideoModerationPage() {
     if (filter === 'PENDING' && lastPending.current != null && lastPending.current !== n) mutatePages();
     lastPending.current = n;
   }, [liveCounts, filter, mutatePages]);
+
+  // Switching tabs (or filters) shows that list from the cache, which never
+  // refetches its pages on its own (revalidateFirstPage is off). Reload it, so
+  // a video approved, rejected or moved since it was last opened is in its new
+  // tab without refreshing the page. A list opened for the first time is
+  // already being fetched, so it is left alone.
+  const shownKey = useRef(baseKey);
+  useEffect(() => {
+    if (shownKey.current === baseKey) return;
+    shownKey.current = baseKey;
+    if (pages?.length) mutatePages();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseKey]);
 
   // Load the next batch when the end of the grid scrolls into view.
   const loadMoreRef = useRef<HTMLDivElement | null>(null);

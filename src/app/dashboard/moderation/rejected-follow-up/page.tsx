@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import {
   CONTACT_RESULTS, CLOSE_OUTCOMES, SOURCE_LABEL, REMARK_MAX, dialable, contactResultLabel, closeOutcomeLabel,
-  type RejectedFollowUpRow, type FollowUpNote, type ContactPerson, type FollowUpStage,
+  type RejectedFollowUpRow, type FollowUpNote, type ContactPerson, type FollowUpStage, type StudentOtherVideo,
 } from '@/lib/rejectedFollowUp';
 
 // Rejected Olympiad videos, followed up one by one: call the family (or the
@@ -29,7 +29,7 @@ interface ListResponse {
   counts: Record<string, number>;
   states: string[];
 }
-interface DetailResponse { row: RejectedFollowUpRow | null; notes: FollowUpNote[] }
+interface DetailResponse { row: RejectedFollowUpRow | null; notes: FollowUpNote[]; otherVideos?: StudentOtherVideo[] }
 
 const VIEW_CARDS: { key: View; label: string; hint: string; icon: typeof Inbox; color: string; bg: string }[] = [
   { key: 'all',         label: 'All rejected',   hint: 'Every rejected Olympiad video',   icon: ListChecks,    color: '#004f9f', bg: '#EAF2FB' },
@@ -424,6 +424,60 @@ function ContactCard({ person, row, primary }: { person: ContactPerson; row: Rej
   );
 }
 
+const VIDEO_STATUS_CLS: Record<string, string> = {
+  APPROVED: 'text-[#009846] bg-green-50 border-green-200',
+  REJECTED: 'text-red-600 bg-red-50 border-red-200',
+  PENDING:  'text-amber-700 bg-amber-50 border-amber-200',
+};
+
+// The same student's other Olympiad videos, each playable in place.
+function OtherVideos({ videos }: { videos: StudentOtherVideo[] }) {
+  const [playing, setPlaying] = useState<string | null>(null);
+  return (
+    <section className="border border-gray-200 bg-white">
+      <div className="border-b border-gray-100 px-4 py-2.5">
+        <h3 className="text-xs font-bold uppercase tracking-wider text-gray-500">
+          Other Olympiad videos <span className="font-normal normal-case text-gray-400">· {videos.length}</span>
+        </h3>
+      </div>
+      {videos.length === 0 ? (
+        <p className="px-4 py-3 text-xs text-gray-400">This student has no other Olympiad video.</p>
+      ) : (
+        <ul className="divide-y divide-gray-100">
+          {videos.map(v => (
+            <li key={v.videoId}>
+              <div className="flex items-start justify-between gap-3 px-4 py-2.5">
+                <div className="min-w-0 text-xs">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className={`inline-flex border px-1.5 py-0.5 text-[10.5px] font-bold ${VIDEO_STATUS_CLS[v.status] ?? 'text-slate-600 bg-slate-50 border-slate-200'}`}>
+                      {v.status.charAt(0) + v.status.slice(1).toLowerCase()}
+                    </span>
+                    <span className="font-medium text-gray-700">{v.category ?? '-'}{v.subCategory ? ` · ${v.subCategory}` : ''}</span>
+                    {v.bySchool && <span className="text-[10.5px] font-bold text-[#004f9f]">by school</span>}
+                  </div>
+                  <p className="mt-0.5 text-gray-400">Uploaded {fmtDateTime(v.uploadedAt)}</p>
+                  {v.status === 'REJECTED' && v.rejectionReason && (
+                    <p className="mt-0.5 line-clamp-2 text-red-700">{v.rejectionReason}</p>
+                  )}
+                </div>
+                <button onClick={() => setPlaying(p => (p === v.videoId ? null : v.videoId))}
+                  className="shrink-0 text-xs font-semibold text-[#004f9f] hover:underline">
+                  {playing === v.videoId ? 'Hide' : 'Watch'}
+                </button>
+              </div>
+              {playing === v.videoId && (
+                <div className="bg-black">
+                  <video src={v.videoUrl} poster={v.thumbnailUrl ?? undefined} controls autoPlay className="mx-auto max-h-[360px] w-full object-contain" />
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
 const NOTE_ICON: Record<FollowUpNote['kind'], { icon: typeof PhoneCall; color: string }> = {
   CONTACT:  { icon: PhoneCall,    color: '#6D28D9' },
   NOTE:     { icon: StickyNote,   color: '#475569' },
@@ -575,6 +629,9 @@ function FollowUpDrawer({ videoId, onClose, onChanged }: { videoId: string; onCl
                   </dl>
                 </div>
               </section>
+
+              {/* Same student's other Olympiad videos */}
+              <OtherVideos key={videoId} videos={data?.otherVideos ?? []} />
 
               {/* School */}
               {row.school && (

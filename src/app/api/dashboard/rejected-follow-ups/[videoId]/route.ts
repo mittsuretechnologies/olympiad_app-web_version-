@@ -1,10 +1,11 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireRole, requireModule } from '@/lib/auth-guard';
-import { loadRejectedFollowUps } from '@/lib/rejectedFollowUpData';
+import { loadRejectedFollowUps, loadStudentOtherVideos } from '@/lib/rejectedFollowUpData';
 import { REMARK_MAX, isCloseOutcome, isContactResult } from '@/lib/rejectedFollowUp';
 
-// GET  /api/dashboard/rejected-follow-ups/:videoId → { row, notes }
+// GET  /api/dashboard/rejected-follow-ups/:videoId → { row, notes, otherVideos }
+//   otherVideos: the same student's other Olympiad videos, any status.
 // POST /api/dashboard/rejected-follow-ups/:videoId
 //   { action: 'log',    contactResult?, remark?, nextFollowUpAt?: 'YYYY-MM-DD' }
 //   { action: 'close',  outcome, remark? }
@@ -40,11 +41,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ vide
   if (error) return error;
   const { videoId } = await params;
   try {
-    const [rows, notes] = await Promise.all([loadRejectedFollowUps([videoId]), notesFor(videoId)]);
+    const [rows, notes, otherVideos] = await Promise.all([loadRejectedFollowUps([videoId]), notesFor(videoId), loadStudentOtherVideos(videoId)]);
     if (!rows[0]) {
       return NextResponse.json({ message: 'This video is no longer a rejected Olympiad video.' }, { status: 404 });
     }
-    return NextResponse.json({ row: rows[0], notes });
+    return NextResponse.json({ row: rows[0], notes, otherVideos });
   } catch (e: any) {
     return NextResponse.json({ message: e.message }, { status: 500 });
   }
@@ -144,8 +145,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ vid
       return NextResponse.json({ message: 'Unknown action.' }, { status: 400 });
     }
 
-    const [rows, notes] = await Promise.all([loadRejectedFollowUps([videoId]), notesFor(videoId)]);
-    return NextResponse.json({ row: rows[0] ?? null, notes });
+    const [rows, notes, otherVideos] = await Promise.all([loadRejectedFollowUps([videoId]), notesFor(videoId), loadStudentOtherVideos(videoId)]);
+    return NextResponse.json({ row: rows[0] ?? null, notes, otherVideos });
   } catch (e: any) {
     console.error('Rejected follow-up action error:', e);
     return NextResponse.json({ message: e.message }, { status: 500 });

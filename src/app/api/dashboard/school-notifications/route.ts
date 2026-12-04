@@ -16,7 +16,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string =>
 //   { title, message, link?, target: { mode: 'ALL' } | { mode: 'STATE', states: string[] } | { mode: 'SCHOOLS', schoolIds: string[] /* school codes */ } }
 // Puts one notification in the bell of every active school the target reaches.
 export async function POST(request: Request) {
-  const { payload, error } = await requireAdmin(request, 'schools.view');
+  const { payload, error } = await requireAdmin(request, 'schoolNotifications');
   if (error) return error;
   try {
     const body = await request.json().catch(() => ({}));
@@ -58,7 +58,7 @@ export async function POST(request: Request) {
 // broadcast (rows created together share a createdAt), with how many schools
 // got it and how many have read it.
 export async function GET(request: Request) {
-  const { error } = await requireAdmin(request, 'schools.view');
+  const { error } = await requireAdmin(request, 'schoolNotifications');
   if (error) return error;
   try {
     const groups = await prisma.schoolNotification.groupBy({
@@ -107,7 +107,7 @@ export async function GET(request: Request) {
 // (same createdAt and title, sent here — never App Notifications rows or
 // automatic passport / Olympiad ID notifications).
 export async function DELETE(request: Request) {
-  const { error } = await requireAdmin(request, 'schools.view');
+  const { error } = await requireAdmin(request, 'schoolNotifications');
   if (error) return error;
   try {
     const body = await request.json().catch(() => ({}));
