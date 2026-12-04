@@ -24,7 +24,7 @@ import {
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXlsx } from '@/lib/lazy-libs';
 import { STATES, STATE_CODE_BY_NAME, getDistrictsForState, findDistrictByName } from '@/lib/locations';
 import { CLASSES } from '@/lib/classes';
 import { olympiadPrefixForCrm } from '@/lib/olympiadIdFormat';
@@ -539,6 +539,7 @@ export default function SchoolsPage() {
     const reader = new FileReader();
     reader.onload = async (evt) => {
       const bstr = evt.target?.result;
+      const XLSX = await loadXlsx();
       const wb = XLSX.read(bstr, { type: 'binary' });
       const wsname = wb.SheetNames[0];
       const ws = wb.Sheets[wsname];

@@ -26,6 +26,8 @@ const poppins = localFont({
     { path: "../../node_modules/@fontsource/poppins/files/poppins-latin-700-normal.woff2", weight: "700", style: "normal" },
   ],
   variable: '--font-poppins',
+  // Only the dashboard home uses Poppins; don't preload its 4 files on every page.
+  preload: false,
 });
 
 export const metadata: Metadata = {

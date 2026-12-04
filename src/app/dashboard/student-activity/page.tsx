@@ -210,6 +210,8 @@ export default function StudentActivityPage() {
     }
     return list;
   }, [rows, filterType, filterActivity, search, sortBy, usageByUser]);
+  // Draw one page of rows at a time (see components/Pager).
+  const paged = usePaged(filtered);
 
   const olympiadCount = filtered.filter(r => r.accountKind === 'OLYMPIAD').length;
   const generalCount  = filtered.filter(r => r.accountKind === 'GENERAL').length;
@@ -619,12 +621,12 @@ export default function StudentActivityPage() {
                 <tr><td colSpan={10} className="py-16 text-center text-gray-400 text-sm">
                   {rows.length === 0 ? 'No user activity yet.' : 'No records match your filters.'}
                 </td></tr>
-              ) : filtered.map((r, idx) => {
+              ) : paged.pageItems.map((r, idx) => {
                 const recent = isRecentlyActive(r.lastLoginAt);
                 const u = usageOf(r);
                 return (
                   <tr key={`${r.type}-${r.id}`} className={`border-b border-gray-100 hover:bg-blue-50/30 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/40'}`}>
-                    <td className="px-4 py-2.5 text-gray-400 text-xs">{idx + 1}</td>
+                    <td className="px-4 py-2.5 text-gray-400 text-xs">{paged.offset + idx + 1}</td>
                     <td className="px-4 py-2.5">
                       <AccountBadge kind={r.accountKind} />
                       {/* An Olympiad account exists twice over: the school's
@@ -683,6 +685,7 @@ export default function StudentActivityPage() {
             </tbody>
           </table>
         </div>
+        <Pager {...paged} className="border-t border-gray-100" />
         {!loading && rows.length > 0 && (
           <div className="px-5 py-2.5 border-t border-gray-100 flex justify-between items-center text-xs text-gray-400">
             <span>Showing <span className="font-semibold text-gray-600">{filtered.length}</span> of <span className="font-semibold text-gray-600">{rows.length}</span> accounts</span>

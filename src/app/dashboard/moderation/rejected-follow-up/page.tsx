@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import useSWR, { mutate as globalMutate } from 'swr';
-import * as XLSX from 'xlsx';
+import { loadXlsx } from '@/lib/lazy-libs';
 import { fetcher, authFetch } from '@/lib/swr';
 import {
   Loader2, Search, Download, RefreshCw, X, Phone, MessageCircle, Copy, Check, ChevronRight, ChevronLeft,
@@ -165,6 +165,7 @@ export default function RejectedFollowUpPage() {
       const res = await authFetch(`${API}?${p}`);
       if (!res.ok) throw new Error('Export failed');
       const d: ListResponse = await res.json();
+      const XLSX = await loadXlsx();
       const sheet = XLSX.utils.json_to_sheet(d.items.map(r => ({
         'Student': r.student.name,
         'Olympiad ID': r.student.olympiadCode ?? '',

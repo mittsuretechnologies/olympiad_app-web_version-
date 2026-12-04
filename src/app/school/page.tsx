@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import dynamic from 'next/dynamic';
-import Lottie from 'lottie-react';
+import MascotAnimation from '@/components/MascotAnimation';
 import {
   Contact, Users, Clock, ArrowRight, CheckCircle2,
   BookOpen, Activity, ChevronRight, School, Clapperboard, Info, Eye,
@@ -13,22 +13,6 @@ import { PageHeader, StatTile, ProgressBar, Avatar } from './components';
 
 // The guide book (and its text in both languages) loads only when opened.
 const PanelGuideBook = dynamic(() => import('./PanelGuideBook'), { ssr: false });
-
-// Mascot animation shown in the greeting card — fetched at runtime since the
-// source file lives in /public with spaces/capitals in its name.
-function MascotAnimation({ className }: { className?: string }) {
-  const [animationData, setAnimationData] = useState<object | null>(null);
-
-  useEffect(() => {
-    fetch('/Luma%20Left%20hand%20Animation.json')
-      .then(r => r.json())
-      .then(setAnimationData)
-      .catch(() => {});
-  }, []);
-
-  if (!animationData) return null;
-  return <Lottie animationData={animationData} loop autoplay className={className} />;
-}
 
 interface Stats {
   totalAllocated: number;

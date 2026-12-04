@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { setPriority } from 'os';
 import { open, stat, unlink } from 'fs/promises';
 import { probeVideo } from '@/lib/videoProbe';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -112,6 +113,13 @@ export async function withEncodeSlot<T>(fn: () => Promise<T>): Promise<T> {
 function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const proc = spawn(ffmpegPath, args);
+    // Lowest CPU priority (nice 19): the server has only 2 CPUs and the web
+    // app runs on them too. Without this an encode took both cores and every
+    // dashboard page / API call slowed to a crawl while videos were processed.
+    // ffmpeg still gets all the CPU the web app isn't using.
+    if (proc.pid) {
+      try { setPriority(proc.pid, 19); } catch { /* not permitted / not supported: ignore */ }
+    }
     let stderr = '';
     proc.stderr.on('data', (d) => { stderr = (stderr + d.toString()).slice(-2000); });
     const timer = setTimeout(() => {
