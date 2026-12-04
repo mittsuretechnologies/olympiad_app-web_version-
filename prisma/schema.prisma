@@ -1883,3 +1883,93 @@ model BinkuLearnTopic {
   @@index([isActive, sortOrder])
   @@schema("public")
 }
+
+// Restored after a merge dropped these blocks (their tables already exist:
+// prisma/manual-migrations/2026-12-01-rejected-video-follow-up.sql,
+// 2026-12-02-evaluation-hold.sql; ShareLinkClick backs api/app/deferred-link).
+
+model RejectedVideoFollowUp {
+  id                String                      @id @default(uuid())
+  videoId           String                      @unique
+  status            String                      @default("OPEN") // OPEN | CLOSED
+  // Why it was closed: REUPLOADED | NOT_INTERESTED | UNREACHABLE | OTHER
+  closeOutcome      String?
+  attempts          Int                         @default(0) // calls / messages logged
+  lastContactAt     DateTime?
+  lastContactResult String?   // see CONTACT_RESULTS in lib/rejectedFollowUp.ts
+  nextFollowUpAt    DateTime? // a call-back the family / school asked for
+  closedAt          DateTime?
+  closedById        String?
+  closedByName      String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  video             Video                       @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  notes             RejectedVideoFollowUpNote[]
+
+  @@index([status])
+  @@schema("public")
+}
+
+model RejectedVideoFollowUpNote {
+  id            String                @id @default(uuid())
+  followUpId    String
+  kind          String                // CONTACT | NOTE | CLOSED | REOPENED
+  contactResult String?
+  remark        String?
+  authorId      String
+  authorRole    String
+  authorName    String?
+  createdAt     DateTime              @default(now())
+  followUp      RejectedVideoFollowUp @relation(fields: [followUpId], references: [id], onDelete: Cascade)
+
+  @@index([followUpId, createdAt])
+  @@schema("public")
+}
+
+model EvaluationHold {
+  id             String               @id @default(uuid())
+  videoId        String               @unique
+  status         String               @default("OPEN") // OPEN | RETURNED | RESOLVED (see lib/evaluationHold.ts)
+  reason         String
+  heldById       String               // TalentEvaluator.id
+  heldByName     String?
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolvedByName String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  video          Video                @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  notes          EvaluationHoldNote[]
+
+  @@index([status])
+  @@schema("public")
+}
+
+model EvaluationHoldNote {
+  id         String         @id @default(uuid())
+  holdId     String
+  kind       String
+  message    String?
+  authorId   String
+  authorRole String
+  authorName String?
+  createdAt  DateTime       @default(now())
+  hold       EvaluationHold @relation(fields: [holdId], references: [id], onDelete: Cascade)
+
+  @@index([holdId, createdAt])
+  @@schema("public")
+}
+
+model ShareLinkClick {
+  id        String    @id @default(uuid())
+  videoId   String
+  ip        String
+  platform  String    // "android" | "ios"
+  userAgent String?
+  createdAt DateTime  @default(now())
+  claimedAt DateTime?
+
+  @@index([ip, createdAt])
+  @@schema("public")
+}
+

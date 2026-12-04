@@ -53,6 +53,8 @@ import {
   Palette,
   Coins,
   PawPrint,
+  LayoutGrid,
+  Megaphone,
 } from 'lucide-react';
 
 type Role = 'SUPERADMIN' | 'MASTER_ADMIN' | 'REVIEWER' | 'EVALUATOR' | 'MODERATOR';
