@@ -306,7 +306,9 @@ export async function GET(request: NextRequest) {
       Promise.all(
         categories.map(row =>
           prisma.video.findMany({
-            take: ROW_LIMIT,
+            // Extra, so the row stays full after removing videos an earlier
+            // category row already shows (see the dedupe below).
+            take: ROW_LIMIT * 3,
             // Its own names (and earlier ones), plus the Olympiad videos that
             // belong to it — the same videos its Search card shows.
             where: { ...baseWhere, ...row.where },
@@ -323,8 +325,25 @@ export async function GET(request: NextRequest) {
     // One hydrate for every row together — 3 queries in total instead of 3
     // per row — then split back into the rows (a video in several rows is
     // looked up once).
+    // A video tagged with several categories (and the Olympiad videos, which
+    // join every row they belong to) would otherwise show in each of those
+    // rows — and an influencer pick leads every one of them, so scrolling Home
+    // met the same video again every few rows. Each video now shows in only
+    // the first category row (Home order) that has it.
+    const inCategoryRow = new Set<string>();
+    const categoryRowsUnique = categoryRowsRaw.map(list => {
+      const out: RawVideo[] = [];
+      for (const v of list) {
+        if (out.length >= ROW_LIMIT) break;
+        if (inCategoryRow.has(v.id)) continue;
+        inCategoryRow.add(v.id);
+        out.push(v);
+      }
+      return out;
+    });
+
     const effectiveUserId = viewerId ?? userId;
-    const rawRows: RawVideo[][] = [heroRaw, tots.videos, newReleases, mittfest, olympiad, ...categoryRowsRaw];
+    const rawRows: RawVideo[][] = [heroRaw, tots.videos, newReleases, mittfest, olympiad, ...categoryRowsUnique];
     const unique = [...new Map(rawRows.flat().map(v => [v.id, v])).values()];
     const hydratedById = new Map((await hydrate(unique, effectiveUserId)).map(v => [v.id, v]));
     const [hero, trending, releases, mittfestVideos, olympiadVideos, ...categoryRows] =

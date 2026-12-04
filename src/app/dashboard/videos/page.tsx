@@ -2,6 +2,7 @@
 
 import { useState, useMemo, useEffect, useRef, useCallback, type ReactNode, type SyntheticEvent } from 'react';
 import useSWR from 'swr';
+import useSWRInfinite from 'swr/infinite';
 import { fetcher, getDashboardToken } from '@/lib/swr';
 import {
   Play, CheckCircle, XCircle, Clock, School,
@@ -82,7 +83,11 @@ function isStudentVideo(v: Pick<Video, 'uploaderType' | 'student' | 'appUser'>):
 interface ApiResponse {
   videos: Video[];
   counts: { PENDING: number; APPROVED: number; REJECTED: number };
+  nextCursor?: string | null;
 }
+
+// Videos are loaded this many at a time; more load as the moderator scrolls.
+const PAGE_SIZE = 60;
 
 type StatusFilter = 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -346,8 +351,7 @@ export default function VideoModerationPage() {
   const [filterOpen,   setFilterOpen]   = useState(false);
   // Content-type split: MittFest (isMittfest) vs Olympiad/jury (isEvaluation)
   // vs General (neither) — a video can't be both, since jury videos don't set
-  // isMittfest. Client-side only, like search, since it's a cheap boolean split
-  // of the already-fetched per-status page.
+  // isMittfest. Sent to the server with search, since the list is paged.
   const [contentFilter, setContentFilter] = useState<'ALL' | 'MITTFEST' | 'OLYMPIAD' | 'STATE' | 'GENERAL' | 'INFLUENCER'>('ALL');
 
   // ── Selection ─────────────────────────────────────────────────────────────
@@ -401,14 +405,86 @@ export default function VideoModerationPage() {
   };
 
   // ── SWR ───────────────────────────────────────────────────────────────────
+  // Search is sent to the server (it covers every video, not only the loaded
+  // batches), so wait for typing to pause before reloading.
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedSearch(search.trim()), 350);
+    return () => clearTimeout(t);
+  }, [search]);
+
   const params = new URLSearchParams();
   params.set('status', filter);
   if (catFilter) params.set('category', catFilter);
   if (typeFilter) params.set('uploaderType', typeFilter);
-  const swrKey = `/api/dashboard/videos?${params.toString()}`;
-  const { data, isLoading: loading, mutate } = useSWR<ApiResponse>(swrKey, fetcher, {
-    refreshInterval: filter === 'PENDING' ? 20_000 : 0,
-  });
+  if (contentFilter !== 'ALL') params.set('content', contentFilter);
+  if (debouncedSearch) params.set('search', debouncedSearch);
+  params.set('limit', String(PAGE_SIZE));
+  const baseKey = `/api/dashboard/videos?${params.toString()}`;
+
+  const {
+    data: pages, isLoading: loading, isValidating, mutate: mutatePages, size, setSize,
+  } = useSWRInfinite<ApiResponse>(
+    (index, prev: ApiResponse | null) => {
+      if (index === 0) return baseKey;
+      if (!prev?.nextCursor) return null;
+      return `${baseKey}&cursor=${encodeURIComponent(prev.nextCursor)}`;
+    },
+    fetcher,
+    { revalidateFirstPage: false },
+  );
+
+  // Only the tab counts are polled. On the Pending tab, a change in the count
+  // (a new upload, or another moderator's decision) reloads the list.
+  const { data: liveCounts, mutate: mutateCounts } = useSWR<{ counts: ApiResponse['counts'] }>(
+    '/api/dashboard/videos?countsOnly=1', fetcher, { refreshInterval: 20_000 },
+  );
+
+  // The list helpers below were written for a single response; apply each
+  // update to every loaded batch (they only ever touch `videos`), and refresh
+  // the tab counts after any change.
+  const mutate = useCallback(
+    (update?: (cur: ApiResponse | undefined) => ApiResponse | undefined, opts?: { revalidate?: boolean }) => {
+      mutateCounts();
+      if (!update) return mutatePages();
+      return mutatePages(cur => cur?.map(p => update(p) ?? p), opts);
+    },
+    [mutatePages, mutateCounts],
+  );
+
+  const data = useMemo<ApiResponse | undefined>(() => {
+    if (!pages?.length) return undefined;
+    const seen = new Set<string>();
+    const all: Video[] = [];
+    for (const p of pages) for (const v of p?.videos ?? []) {
+      if (seen.has(v.id)) continue;
+      seen.add(v.id);
+      all.push(v);
+    }
+    return { videos: all, counts: pages[0].counts, nextCursor: pages[pages.length - 1]?.nextCursor ?? null };
+  }, [pages]);
+  const hasMore = Boolean(data?.nextCursor);
+  const loadingMore = isValidating && size > (pages?.length ?? 0);
+
+  const lastPending = useRef<number | null>(null);
+  useEffect(() => {
+    const n = liveCounts?.counts?.PENDING;
+    if (n == null) return;
+    if (filter === 'PENDING' && lastPending.current != null && lastPending.current !== n) mutatePages();
+    lastPending.current = n;
+  }, [liveCounts, filter, mutatePages]);
+
+  // Load the next batch when the end of the grid scrolls into view.
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = loadMoreRef.current;
+    if (!el || !hasMore) return;
+    const io = new IntersectionObserver(entries => {
+      if (entries[0]?.isIntersecting && !loadingMore) setSize(s => s + 1);
+    }, { rootMargin: '600px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hasMore, loadingMore, setSize, loading, data?.videos.length]);
 
   // Another moderator is reviewing this video right now (live claim).
   const claimedByOther = useCallback(
@@ -416,39 +492,16 @@ export default function VideoModerationPage() {
     [myId],
   );
 
-  const counts = data?.counts ?? { PENDING: 0, APPROVED: 0, REJECTED: 0 };
+  const counts = liveCounts?.counts ?? data?.counts ?? { PENDING: 0, APPROVED: 0, REJECTED: 0 };
 
-  // ── Client-side search + content-type filter ──────────────────────────────
+  // Search and the content-type chips are applied by the server.
   const videos = useMemo(() => {
-    let allVideos: Video[] = Array.isArray(data?.videos) ? data!.videos : [];
-
-    if (contentFilter === 'MITTFEST') allVideos = allVideos.filter(v => v.isMittfest);
-    else if (contentFilter === 'OLYMPIAD') allVideos = allVideos.filter(v => v.isEvaluation);
-    else if (contentFilter === 'INFLUENCER') allVideos = allVideos.filter(v => v.isInfluencer);
-    else if (contentFilter === 'STATE') allVideos = allVideos.filter(v => v.competitionStage === 'STATE');
-    else if (contentFilter === 'GENERAL') allVideos = allVideos.filter(v => !v.isMittfest && !v.isEvaluation && v.competitionStage !== 'STATE');
-
+    const allVideos: Video[] = Array.isArray(data?.videos) ? data!.videos : [];
     // Videos someone else is reviewing go to the end of the pending queue, so
     // each moderator naturally picks up a different one.
-    if (filter === 'PENDING') {
-      allVideos = [...allVideos].sort((a, b) => Number(claimedByOther(a)) - Number(claimedByOther(b)));
-    }
-
-    if (!search.trim()) return allVideos;
-    const q = search.toLowerCase();
-    return allVideos.filter(v =>
-      v.caption?.toLowerCase().includes(q) ||
-      v.student?.name?.toLowerCase().includes(q) ||
-      v.student?.olympiadCode?.toLowerCase().includes(q) ||
-      v.student?.allocation?.school?.name?.toLowerCase().includes(q) ||
-      v.appUser?.userId?.toLowerCase().includes(q) ||
-      v.appUser?.schoolAccount?.name?.toLowerCase().includes(q) ||
-      v.appUser?.olympiadId?.toLowerCase().includes(q) ||
-      v.appUser?.school?.name?.toLowerCase().includes(q) ||
-      v.subCategory?.toLowerCase().includes(q) ||
-      v.tags?.toLowerCase().includes(q)
-    );
-  }, [data, search, contentFilter, filter, claimedByOther]);
+    if (filter !== 'PENDING') return allVideos;
+    return [...allVideos].sort((a, b) => Number(claimedByOther(a)) - Number(claimedByOther(b)));
+  }, [data, filter, claimedByOther]);
 
   const fetchVideos = async () => {
     setRefreshing(true);
@@ -1148,7 +1201,9 @@ export default function VideoModerationPage() {
             <span className="text-[11px] text-gray-400 font-semibold">
               {allSelected ? 'Deselect all' : `Select all ${videos.length}`}
             </span>
-            <span className="text-[11px] text-gray-300 ml-1">{videos.length} video{videos.length !== 1 ? 's' : ''}</span>
+            <span className="text-[11px] text-gray-300 ml-1">
+              {hasMore ? `${videos.length} loaded, scroll for more` : `${videos.length} video${videos.length !== 1 ? 's' : ''}`}
+            </span>
           </div>
 
           {/* Card grid */}
@@ -1175,9 +1230,9 @@ export default function VideoModerationPage() {
                     onClick={() => openPreview(video)}
                   >
                     {video.thumbnailUrl ? (
-                      <img src={video.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                      <img src={video.thumbnailUrl} alt="" loading="lazy" decoding="async" className="w-full h-full object-cover" />
                     ) : (
-                      <video src={video.videoUrl} className="w-full h-full object-cover" preload="metadata" muted />
+                      <video src={video.videoUrl} className="w-full h-full object-cover" preload="none" muted />
                     )}
                     {/* Dark overlay on hover */}
                     <div className="absolute inset-0 bg-black/30 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
@@ -1434,6 +1489,19 @@ export default function VideoModerationPage() {
               );
             })}
           </div>
+
+          {/* Next batch: loads on its own when scrolled into view. */}
+          {hasMore && (
+            <div ref={loadMoreRef} className="flex justify-center py-6">
+              <button
+                onClick={() => setSize(s => s + 1)}
+                disabled={loadingMore}
+                className="px-5 py-2 rounded-xl border border-[#C7D8FF] bg-white text-xs font-bold text-[#014584] hover:bg-[#F0F4FF] disabled:opacity-60"
+              >
+                {loadingMore ? 'Loading…' : 'Load more videos'}
+              </button>
+            </div>
+          )}
         </>
       )}
 
