@@ -155,6 +155,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   // Copyright takedowns whose 21-day review is due soon or overdue — badge on Report Infringement.
   const [reviewDueCount, setReviewDueCount] = useState(0);
+  // Refetched on entering/leaving the notices page (where the count changes),
+  // not on every navigation: that was one extra API call per page click.
+  const onInfringementPage = pathname.startsWith('/dashboard/infringement-notices');
   useEffect(() => {
     const token = sessionStorage.getItem('token');
     if (!token || !(role === 'SUPERADMIN' || (role === 'MASTER_ADMIN' && allowedModules?.includes('infringement')))) return;
@@ -162,7 +165,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
       .then(r => (r.ok ? r.json() : null))
       .then(data => setReviewDueCount(data?.counts?.REVIEW_DUE ?? 0))
       .catch(() => { /* badge only */ });
-  }, [role, pathname, allowedModules]);
+  }, [role, onInfringementPage, allowedModules]);
 
   const canSee = (moduleKey: string) => {
     if (allowedModules === null) return true;

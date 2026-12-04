@@ -32,6 +32,11 @@ export default function SchoolLayout({ children }: { children: React.ReactNode }
       // school was deactivated (every School Panel API refuses it) — so log out
       // instead of opening a panel where nothing works.
       let loggedOut = false;
+      // Already accepted earlier in this session (same token): open the panel
+      // straight away instead of waiting on this request at every reload. The
+      // check below still runs and logs out / shows the gate if needed.
+      const ACCEPTED_KEY = 'schoolAgreementAcceptedFor';
+      if (sessionStorage.getItem(ACCEPTED_KEY) === token) setReady(true);
       fetch('/api/school/me/agreement', { headers: { Authorization: `Bearer ${token}` } })
         .then(r => {
           if (r.status === 401 || r.status === 403) {
@@ -42,7 +47,10 @@ export default function SchoolLayout({ children }: { children: React.ReactNode }
           }
           return r.ok ? r.json() : Promise.reject();
         })
-        .then(json => { if (json && !json.accepted) setAgreementPending(true); })
+        .then(json => {
+          if (json && !json.accepted) { sessionStorage.removeItem(ACCEPTED_KEY); setAgreementPending(true); }
+          else if (json?.accepted) sessionStorage.setItem(ACCEPTED_KEY, token);
+        })
         .catch(() => { /* network error — show the gate, it will retry */ setAgreementPending(true); })
         .finally(() => { if (!loggedOut) setReady(true); });
     } catch {

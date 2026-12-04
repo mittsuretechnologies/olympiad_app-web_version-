@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '@/lib/swr';
+import { Pager, usePaged } from '@/components/Pager';
 import {
   UserCheck, Loader2, Search, Download,
   Users, Building2, Filter, X, Video
@@ -98,6 +99,8 @@ export default function StudentReportPage() {
       return true;
     });
   }, [rows, filterState, filterDistrict, filterCity, filterSchool, filterDateFrom, filterDateTo, search]);
+  // Draw one page of rows at a time (see components/Pager).
+  const paged = usePaged(filtered);
 
   const schoolCount = new Set(filtered.map(r => r.school?.schoolId).filter(Boolean)).size;
   const totalVideos = filtered.reduce((sum, r) => sum + (r.totalVideos || 0), 0);
@@ -255,9 +258,9 @@ export default function StudentReportPage() {
                 <tr><td colSpan={9} className="py-16 text-center text-gray-400 text-sm">
                   {rows.length === 0 ? 'No students registered yet.' : 'No records match your filters.'}
                 </td></tr>
-              ) : filtered.map((r, idx) => (
+              ) : paged.pageItems.map((r, idx) => (
                 <tr key={r.id} className={`border-b border-gray-100 hover:bg-blue-50/30 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/40'}`}>
-                  <td className="px-4 py-2.5 text-gray-400 text-xs">{idx + 1}</td>
+                  <td className="px-4 py-2.5 text-gray-400 text-xs">{paged.offset + idx + 1}</td>
                   <td className="px-4 py-2.5">
                     <span className={`font-semibold ${r.source === 'app' && r.name === r.username ? 'text-gray-400 italic' : 'text-gray-900'}`}>
                       {r.name}
@@ -300,6 +303,7 @@ export default function StudentReportPage() {
             </tbody>
           </table>
         </div>
+        <Pager {...paged} className="border-t border-gray-100" />
         {!loading && rows.length > 0 && (
           <div className="px-5 py-2.5 border-t border-gray-100 flex justify-between items-center text-xs text-gray-400">
             <span>Showing <span className="font-semibold text-gray-600">{filtered.length}</span> of <span className="font-semibold text-gray-600">{rows.length}</span> students</span>

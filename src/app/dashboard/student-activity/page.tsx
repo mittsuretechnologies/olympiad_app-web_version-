@@ -3,6 +3,7 @@
 import { useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher } from '@/lib/swr';
+import { Pager, usePaged } from '@/components/Pager';
 import {
   Clock, Loader2, Search, Download, Users, GraduationCap,
   Smartphone, Filter, X, School, Timer, Activity, TrendingUp, MapPin,
@@ -210,6 +211,8 @@ export default function StudentActivityPage() {
     }
     return list;
   }, [rows, filterType, filterActivity, search, sortBy, usageByUser]);
+  // Draw one page of rows at a time (see components/Pager).
+  const paged = usePaged(filtered);
 
   const olympiadCount = filtered.filter(r => r.accountKind === 'OLYMPIAD').length;
   const generalCount  = filtered.filter(r => r.accountKind === 'GENERAL').length;
@@ -607,12 +610,12 @@ export default function StudentActivityPage() {
                 <tr><td colSpan={10} className="py-16 text-center text-gray-400 text-sm">
                   {rows.length === 0 ? 'No user activity yet.' : 'No records match your filters.'}
                 </td></tr>
-              ) : filtered.map((r, idx) => {
+              ) : paged.pageItems.map((r, idx) => {
                 const recent = isRecentlyActive(r.lastLoginAt);
                 const u = usageOf(r);
                 return (
                   <tr key={`${r.type}-${r.id}`} className={`border-b border-gray-100 hover:bg-blue-50/30 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/40'}`}>
-                    <td className="px-4 py-2.5 text-gray-400 text-xs">{idx + 1}</td>
+                    <td className="px-4 py-2.5 text-gray-400 text-xs">{paged.offset + idx + 1}</td>
                     <td className="px-4 py-2.5">
                       {r.accountKind === 'OLYMPIAD'
                         ? <span className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5"><GraduationCap size={10} />Olympiad</span>
@@ -674,6 +677,7 @@ export default function StudentActivityPage() {
             </tbody>
           </table>
         </div>
+        <Pager {...paged} className="border-t border-gray-100" />
         {!loading && rows.length > 0 && (
           <div className="px-5 py-2.5 border-t border-gray-100 flex justify-between items-center text-xs text-gray-400">
             <span>Showing <span className="font-semibold text-gray-600">{filtered.length}</span> of <span className="font-semibold text-gray-600">{rows.length}</span> accounts</span>

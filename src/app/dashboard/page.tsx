@@ -9,10 +9,14 @@ import {
   Download, Calendar, Check, ShieldCheck,
 } from 'lucide-react';
 import { tokenRole } from '@/lib/session-token';
-import {
-  LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
-} from 'recharts';
-import Lottie from 'lottie-react';
+import dynamic from 'next/dynamic';
+import MascotAnimation from '@/components/MascotAnimation';
+
+// Recharts is heavy; load the chart after the page itself is up.
+const MonthlyTrendChart = dynamic(() => import('@/components/dashboard/MonthlyTrendChart'), {
+  ssr: false,
+  loading: () => <div className="h-[340px] rounded-lg bg-slate-50 animate-pulse" />,
+});
 
 interface Overview {
   stats: {
@@ -74,42 +78,6 @@ interface EvaluatorStats {
     totalScore: number;
     createdAt: string;
   }[];
-}
-
-function TrendTooltip({ active, payload, label }: any) {
-  if (!active || !payload?.length) return null;
-  return (
-    <div className="bg-white rounded-lg border border-slate-200 shadow-lg px-4 py-3 min-w-[180px]">
-      <p className="text-sm font-semibold text-slate-500 border-b border-slate-100 pb-2 mb-2">{label}</p>
-      <div className="space-y-1.5">
-        {payload.map((p: any) => (
-          <div key={p.dataKey} className="flex items-center justify-between gap-4 text-sm">
-            <span className="flex items-center gap-2 text-slate-600">
-              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: p.color }} />
-              {p.name}:
-            </span>
-            <span className="font-bold text-slate-900">{p.value.toLocaleString('en-IN')}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// Mascot animation above the Download Report button — fetched at runtime
-// since the source file lives in /public with spaces/capitals in its name.
-function MascotAnimation({ className }: { className?: string }) {
-  const [animationData, setAnimationData] = useState<object | null>(null);
-
-  useEffect(() => {
-    fetch('/Luma%20Left%20hand%20Animation.json')
-      .then(r => r.json())
-      .then(setAnimationData)
-      .catch(() => {});
-  }, []);
-
-  if (!animationData) return null;
-  return <Lottie animationData={animationData} loop autoplay className={className} />;
 }
 
 // Sub-metric pill riding under a KPI tile, e.g. "Active : 4579".
@@ -750,18 +718,7 @@ function SuperAdminDashboard() {
       {/* Current Year Monthly Reports */}
       <Panel title="Current Year Monthly Reports" subtitle={`Schools, students and app users registered per month in ${new Date().getFullYear()}`} icon={Activity}>
         <div className="p-5">
-          <ResponsiveContainer width="100%" height={340}>
-            <LineChart data={data?.monthlyTrend ?? []} margin={{ top: 10, right: 20, left: 0, bottom: 0 }}>
-              <CartesianGrid vertical={false} stroke="#eef0f3" />
-              <XAxis dataKey="month" tick={{ fontSize: 12, fill: '#898781' }} axisLine={{ stroke: '#d9dce1' }} tickLine={false} />
-              <YAxis tick={{ fontSize: 12, fill: '#898781' }} axisLine={false} tickLine={false} ticks={trendTicks} domain={[0, trendTicks[trendTicks.length - 1]]} />
-              <Tooltip content={<TrendTooltip />} />
-              <Legend wrapperStyle={{ fontSize: 13, paddingTop: 12 }} iconType="circle" />
-              <Line type="monotone" dataKey="schools" name="Schools" stroke="#2a78d6" strokeWidth={2} dot={{ r: 4 }} activeDot={{ r: 6 }} />
-              <Line type="monotone" dataKey="schoolStudents" name="School Students" stroke="#1baf7a" strokeWidth={2} dot={{ r: 4 }} activeDot={{ r: 6 }} />
-              <Line type="monotone" dataKey="appUsers" name="App Users" stroke="#eb6834" strokeWidth={2} dot={{ r: 4 }} activeDot={{ r: 6 }} />
-            </LineChart>
-          </ResponsiveContainer>
+          <MonthlyTrendChart data={data?.monthlyTrend ?? []} ticks={trendTicks} />
         </div>
       </Panel>
 

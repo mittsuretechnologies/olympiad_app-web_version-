@@ -6,9 +6,7 @@ import {
   ClipboardCheck, Search, Loader2, Eye, Download, FileText,
   CheckCircle2, Clock, AlertCircle, XCircle, Unlock,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
+import { loadPdf, loadXlsx } from '@/lib/lazy-libs';
 import { fetcher } from '@/lib/swr';
 import {
   Dialog,
@@ -86,7 +84,8 @@ const fmtDateTime = (d?: string | null) =>
 
 // ─── Report builders (shared by aggregate + drill-down exports) ───────────
 
-function buildAggregatePDF(rows: SchoolAttendanceRow[]) {
+async function buildAggregatePDF(rows: SchoolAttendanceRow[]) {
+  const { jsPDF, autoTable } = await loadPdf();
   const doc = new jsPDF({ orientation: 'landscape' });
   const pageWidth = doc.internal.pageSize.getWidth();
   const margin = 14;
@@ -158,7 +157,8 @@ function buildAggregatePDF(rows: SchoolAttendanceRow[]) {
   doc.save('olympiad-attendance-overview.pdf');
 }
 
-function buildAggregateExcel(rows: SchoolAttendanceRow[]) {
+async function buildAggregateExcel(rows: SchoolAttendanceRow[]) {
+  const XLSX = await loadXlsx();
   const headers = ['School', 'CRM ID', 'City', 'State', 'Exam Date', 'Total Students', 'Present', 'Absent', 'Status', 'Submitted On'];
   const data = rows.map((r) => [
     r.name, r.olympiadId || '', r.city || '', r.state || '', fmtDate(r.examDate),
@@ -172,7 +172,8 @@ function buildAggregateExcel(rows: SchoolAttendanceRow[]) {
   XLSX.writeFile(wb, 'olympiad-attendance-overview.xlsx');
 }
 
-function buildSchoolPDF(detail: SchoolDetail) {
+async function buildSchoolPDF(detail: SchoolDetail) {
+  const { jsPDF, autoTable } = await loadPdf();
   const { school, summary, students } = detail;
   const doc = new jsPDF();
   const pageWidth = doc.internal.pageSize.getWidth();
@@ -288,7 +289,8 @@ function buildSchoolPDF(detail: SchoolDetail) {
   doc.save(`attendance-${school.schoolId || school.name}.pdf`);
 }
 
-function buildSchoolExcel(detail: SchoolDetail) {
+async function buildSchoolExcel(detail: SchoolDetail) {
+  const XLSX = await loadXlsx();
   const { school, students } = detail;
   const headers = ['#', 'Olympiad ID', 'Student Name', 'Class', 'Phone', 'Status'];
   const data = students.map((s, i) => [

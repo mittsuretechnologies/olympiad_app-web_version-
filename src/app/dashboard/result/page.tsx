@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
+import Image from 'next/image';
 import { fetcher, authFetch } from '@/lib/swr';
 import {
   Loader2, Search, Download, ChevronDown, ChevronUp,
@@ -508,8 +509,8 @@ function StudentsTable({
                                   <div className="hidden lg:flex items-end justify-center">
                                     {/* mix-blend-mode blends the image's own white backdrop into the
                                         card's near-white ground, so it reads as a cutout, not a tile. */}
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img src="/Binku & Binki (2).png" alt="Binku and Binki mascots" className="h-40 w-auto object-contain [mix-blend-mode:multiply]" />
+                                    {/* next/image serves a ~20 KB resized copy instead of the 2 MB PNG. */}
+                                    <Image src="/Binku & Binki (2).png" alt="Binku and Binki mascots" width={1358} height={1158} sizes="200px" className="h-40 w-auto object-contain [mix-blend-mode:multiply]" />
                                   </div>
                                 )}
                               </div>

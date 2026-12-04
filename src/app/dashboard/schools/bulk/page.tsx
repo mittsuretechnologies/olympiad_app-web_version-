@@ -2,7 +2,10 @@
 
 import { useState, useRef } from 'react';
 import { Upload, FileSpreadsheet, Download, CheckCircle, AlertCircle, X, Copy } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXlsx, type XlsxModule } from '@/lib/lazy-libs';
+
+// Loaded on first use (template download / file parse / results download).
+let XLSX: XlsxModule;
 
 // â”€â”€â”€ Types â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
@@ -124,7 +127,8 @@ function canonicalPhone(raw: string): string | null {
 
 // â”€â”€â”€ Template download â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-function downloadTemplate() {
+async function downloadTemplate() {
+  XLSX = await loadXlsx();
   const headers = [...REQUIRED_COLS, ...OPTIONAL_COLS];
   const sample = [
     'Sunrise Public School',
@@ -151,7 +155,8 @@ function downloadTemplate() {
 
 // â”€â”€â”€ Parse Excel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-function parseExcel(file: File): Promise<ParsedRow[]> {
+async function parseExcel(file: File): Promise<ParsedRow[]> {
+  XLSX = await loadXlsx();
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -268,7 +273,8 @@ function parseClasses(raw: string): { className: string; count: number }[] | nul
 
 // â”€â”€â”€ Download results as Excel â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-function downloadResults(created: CreatedSchool[]) {
+async function downloadResults(created: CreatedSchool[]) {
+  XLSX = await loadXlsx();
   const headers = ['School Name', 'School ID (Username)', 'Password', 'Olympiad IDs Generated', 'First Code', 'Last Code'];
   const rows = created.map((s) => [
     s.name,
