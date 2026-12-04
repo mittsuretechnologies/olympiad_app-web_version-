@@ -24,6 +24,7 @@ export const PERMISSION_MODULES: PermissionModule[] = [
   { key: 'banners', label: 'Banners', subItems: [], adminOnly: true },
   { key: 'appCarousel', label: 'App Carousel', subItems: [], adminOnly: true },
   { key: 'appTheme', label: 'App Theme & Festivals', subItems: [], adminOnly: true },
+  { key: 'binku', label: 'Binku', subItems: [], adminOnly: true },
   { key: 'coins', label: 'Coins & Rewards', subItems: [], adminOnly: true },
   { key: 'homeVideos', label: 'Learning & Parenting', subItems: [], adminOnly: true },
   { key: 'uploadCategories', label: 'Upload Categories', subItems: [], adminOnly: true },

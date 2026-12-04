@@ -1401,6 +1401,45 @@ model HomeLayoutItem {
 // Everything visual lives in `config` (validated + normalised by
 // appThemeConfigSchema) so new knobs can be added without a migration, and
 // older app builds simply ignore keys they don't know.
+// Binku module (Dashboard → Binku): scheduled looks for Binku, the 3D bear in the
+// Mittmee app — greeting, sky picture, sparkles and festival decorations. Works
+// like AppTheme but only ever touches Binku. Live = isActive and inside its
+// optional start/end window; highest priority wins. No live look = Binku's
+// built-in look. Whether Binku shows on Home at all is AppSetting
+// "binku.showOnHome".
+model BinkuTheme {
+  id        String    @id @default(uuid())
+  name      String
+  isActive  Boolean   @default(false)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  priority  Int       @default(0)
+  config    Json
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([isActive, startsAt, endsAt])
+  @@schema("public")
+}
+
+// One Binku "come back and play" reminder that appeared on a child's phone (the phone shows them by
+// itself and reports them the next time the app opens), and how the child came back, if they did:
+// 'tap' (tapped it), 'rhymes' / 'repeat' (its buttons) or 'returned' (opened the app themselves within a day).
+model BinkuReminderEvent {
+  id           String    @id @default(uuid())
+  appUserId    String
+  messageIndex Int
+  title        String
+  shownAt      DateTime
+  openedAt     DateTime?
+  openedVia    String?
+  createdAt    DateTime  @default(now())
+
+  @@unique([appUserId, shownAt, messageIndex])
+  @@index([shownAt])
+  @@schema("public")
+}
+
 model AppTheme {
   id        String           @id @default(uuid())
   name      String
@@ -1801,107 +1840,46 @@ model DistrictForward {
   @@schema("public")
 }
 
-// A shared-video link opened in a phone's browser (the person didn't have the
-// app, or it didn't open). On the app's first launch after installing, it asks
-// /api/app/deferred-link, which matches the tap by IP address + platform within
-// a short window and hands back the video, so the new user lands on that qlip.
-// iOS has no Play-style install referrer, so this is its only way; Android
-// uses it as a fallback. Rows are claimed once and are only useful for hours.
-model ShareLinkClick {
-  id        String    @id @default(uuid())
-  videoId   String
-  ip        String
-  platform  String    // "android" | "ios"
-  userAgent String?
-  createdAt DateTime  @default(now())
-  claimedAt DateTime?
+// A rhyme Binku sings in the Mittmee app (Dashboard → Binku → Rhymes): one recording, sung start to finish.
+// `builtin`: one of the recordings inside the app (its id in Components/binku/rhymes/rhymes.config.js);
+// otherwise `audioUrl`, a recording uploaded here. An uploaded recording on a built-in rhyme replaces it.
+model BinkuRhyme {
+  id          String   @id @default(uuid())
+  title       String
+  language    String // 'english' | 'hindi'
+  icon        String // an emoji on its card
+  glow        String // '#RRGGBB': its card glows in it while he sings
+  builtin     String?  @unique
+  audioUrl    String?
+  durationSec Float?
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  @@index([ip, createdAt])
+  @@index([language, isActive, sortOrder])
   @@schema("public")
 }
 
-// Follow-up on a rejected Olympiad video (dashboard → Moderation → Rejected
-// Follow-up): staff call the student, or the school that uploaded it, so a
-// corrected video gets uploaded. The list itself comes from Video (status
-// REJECTED, isEvaluation); this row is created the first time someone logs a
-// call or a remark. Table from
-// prisma/manual-migrations/2026-12-01-rejected-video-follow-up.sql.
-model RejectedVideoFollowUp {
-  id                String                      @id @default(uuid())
-  videoId           String                      @unique
-  status            String                      @default("OPEN") // OPEN | CLOSED
-  // Why it was closed: REUPLOADED | NOT_INTERESTED | UNREACHABLE | OTHER
-  closeOutcome      String?
-  attempts          Int                         @default(0) // calls / messages logged
-  lastContactAt     DateTime?
-  lastContactResult String?   // see CONTACT_RESULTS in lib/rejectedFollowUp.ts
-  nextFollowUpAt    DateTime? // a call-back the family / school asked for
-  closedAt          DateTime?
-  closedById        String?
-  closedByName      String?
-  createdAt         DateTime                    @default(now())
-  updatedAt         DateTime                    @updatedAt
-  video             Video                       @relation(fields: [videoId], references: [id], onDelete: Cascade)
-  notes             RejectedVideoFollowUpNote[]
+// A topic in Learn with Me in the Mittmee app (Dashboard → Binku → Learn): a tile in the picker, and a song
+// Binku sings with a card in his speech cloud for each thing sung (`cards`: [{id, big, word, imageUrl,
+// color, at}], `at` the second it is sung). `builtin`: Alphabets or Counting, made inside the app (only
+// their name, order and being shown change here). `palette`: the tile's colours {fill, rim, deep, button, color}.
+model BinkuLearnTopic {
+  id          String   @id @default(uuid())
+  title       String
+  builtin     String?  @unique
+  palette     Json
+  imageUrl    String?
+  audioUrl    String?
+  durationSec Float?
+  cards       Json     @default("[]")
+  comingSoon  Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
-  @@index([status])
-  @@schema("public")
-}
-
-// Timeline of a follow-up: every call logged, remark added, close / reopen.
-model RejectedVideoFollowUpNote {
-  id            String                @id @default(uuid())
-  followUpId    String
-  kind          String                // CONTACT | NOTE | CLOSED | REOPENED
-  contactResult String?
-  remark        String?
-  authorId      String
-  authorRole    String
-  authorName    String?
-  createdAt     DateTime              @default(now())
-  followUp      RejectedVideoFollowUp @relation(fields: [followUpId], references: [id], onDelete: Cascade)
-
-  @@index([followUpId, createdAt])
-  @@schema("public")
-}
-
-// Evaluation hold: an evaluator who can't decide the marks for a video puts it
-// on HOLD with a remark. Management discusses it (dashboard → Evaluator → Held
-// Videos), then either scores it or sends a message back to the evaluator.
-// One row per video; holding it again later reopens the same row.
-// Tables from prisma/manual-migrations/2026-12-02-evaluation-hold.sql.
-model EvaluationHold {
-  id             String               @id @default(uuid())
-  videoId        String               @unique
-  status         String               @default("OPEN") // OPEN | RETURNED | RESOLVED (see lib/evaluationHold.ts)
-  reason         String
-  heldById       String               // TalentEvaluator.id
-  heldByName     String?
-  resolvedAt     DateTime?
-  resolvedById   String?
-  resolvedByName String?
-  createdAt      DateTime             @default(now())
-  updatedAt      DateTime             @updatedAt
-  video          Video                @relation(fields: [videoId], references: [id], onDelete: Cascade)
-  notes          EvaluationHoldNote[]
-
-  @@index([status])
-  @@schema("public")
-}
-
-// Timeline of a hold. HOLD = evaluator's remark, RETURNED = management's
-// message for the evaluator, RESOLVED = the video was scored.
-model EvaluationHoldNote {
-  id         String         @id @default(uuid())
-  holdId     String
-  kind       String
-  message    String?
-  authorId   String
-  authorRole String
-  authorName String?
-  createdAt  DateTime       @default(now())
-  hold       EvaluationHold @relation(fields: [holdId], references: [id], onDelete: Cascade)
-
-  @@index([holdId, createdAt])
+  @@index([isActive, sortOrder])
   @@schema("public")
 }
