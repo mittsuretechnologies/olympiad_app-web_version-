@@ -2,7 +2,10 @@
 
 import { useMemo, useRef, useState } from 'react';
 import useSWR, { mutate } from 'swr';
-import * as XLSX from 'xlsx';
+import { loadXlsx, type XlsxModule } from '@/lib/lazy-libs';
+
+// Loaded on first use (template download / file upload).
+let XLSX: XlsxModule;
 import { fetcher, authFetch } from '@/lib/swr';
 import {
   Loader2, Upload, Download, FileSpreadsheet, Check, X, AlertTriangle, Lock, Unlock, Trash2,
@@ -87,7 +90,8 @@ function pickColumns(headers: string[]) {
   return { crm, date, name };
 }
 
-function downloadTemplate() {
+async function downloadTemplate() {
+  XLSX = await loadXlsx();
   const ws = XLSX.utils.aoa_to_sheet([
     ['School Name', 'CRM ID', 'Sheet Received Date'],
     ['Sunrise Public School', 'S-112535', '20-11-2026'],
@@ -148,6 +152,7 @@ export default function SheetReceivedDatesPage() {
     setMessage(null); setChecked(null); setFileName(file.name);
     setBusy(true);
     try {
+      XLSX = await loadXlsx();
       const wb = XLSX.read(await file.arrayBuffer());
       const ws = wb.Sheets[wb.SheetNames[0]];
       const json = XLSX.utils.sheet_to_json<Record<string, unknown>>(ws, { defval: '', raw: true });

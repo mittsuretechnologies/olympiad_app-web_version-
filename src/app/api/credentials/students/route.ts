@@ -26,9 +26,10 @@ export async function GET(request: Request) {
 
 
     // Fetch all AppUsers who registered via mobile app
-    const codes = allocations.map((a) => a.code);
+    // Every linked AppUser (uses the olympiadId index) instead of an IN list
+    // of all ~17k codes; extras that match no allocation are simply unused.
     const appUsers = await prisma.appUser.findMany({
-      where: { olympiadId: { in: codes } },
+      where: { olympiadId: { not: null } },
       select: {
         id: true, userId: true, mobile: true,
         olympiadId: true, isVerified: true, createdAt: true,

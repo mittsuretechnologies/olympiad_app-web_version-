@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2, Plus, X, Trash2, AlertCircle, ToggleLeft, ToggleRight, UploadCloud, Pencil, Info,
   PawPrint, CalendarClock, MessageCircle, Sparkles, ImageIcon, Smartphone, BellRing, Save,
+  RefreshCw, ChevronDown, Search,
 } from 'lucide-react';
 import RhymesTab from './RhymesTab';
 import LearnTab from './LearnTab';
@@ -208,12 +209,82 @@ function PhonePreview({ config }: { config: BinkuConfig }) {
 // Phones report them the next time the app opens, so the newest can take a while to show up here.
 interface ReminderStats {
   days: number;
+  kind: string;
+  children: number;
+  childrenBack: number;
   shown: number;
   opened: number;
   via: { tap: number; rhymes: number; repeat: number; returned: number };
-  messages: { index: number; shown: number; opened: number }[];
-  recent: { id: string; child: string; index: number; title: string; shownAt: string; openedAt: string | null; openedVia: string | null }[];
+  messages: { index: number; title: string | null; scheduled: boolean; shown: number; opened: number; children: number; childrenBack: number }[];
+  list: { id: string; child: string; shown: number; opened: number; lastShownAt: string | null; events: ReminderEvent[] }[];
+  q?: string;
+  matched: number;
+  more: number;
+  daily?: (Totals & { date: string })[];
+  hours?: (Totals & { hour: number })[];
+  backMinutes?: number | null;
+  backMinutesOf?: Record<string, number | null>;
+  previous?: Totals;
+  never?: { id: string; child: string; shown: number; lastShownAt: string }[];
+  neverCount?: number;
 }
+
+interface Totals { children: number; childrenBack: number; shown: number; opened: number; tapped: number; self: number }
+
+// "4 min", "1 h 20 min", "2 days"
+const minutesLabel = (m: number | null | undefined) => {
+  if (m === null || m === undefined) return '—';
+  if (m < 1) return '< 1 min';
+  if (m < 60) return `${Math.round(m)} min`;
+  if (m < 24 * 60) { const h = Math.floor(m / 60), r = Math.round(m % 60); return r ? `${h} h ${r} min` : `${h} h`; }
+  return `${Math.round(m / (24 * 60))} days`;
+};
+const hourLabel = (h: number) => `${h % 12 || 12} ${h < 12 ? 'AM' : 'PM'}`;
+
+// ↑ / ↓ against the period before (`points`: a change in percentage points)
+function Change({ now, before, points }: { now: number; before: number | undefined; points?: boolean }) {
+  if (before === undefined) return null;
+  const d = now - before;
+  if (!points && before === 0 && now === 0) return null;
+  const text = points ? `${Math.abs(Math.round(d))} pts` : before ? `${Math.abs(Math.round((d / before) * 100))}%` : 'new';
+  const cls = d > 0 ? 'text-green-700 bg-green-50' : d < 0 ? 'text-red-600 bg-red-50' : 'text-gray-500 bg-gray-100';
+  return (
+    <span className={`ml-1.5 align-middle text-[10px] font-semibold rounded-full px-1.5 py-0.5 ${cls}`} title="Against the same number of days before">
+      {d > 0 ? '↑' : d < 0 ? '↓' : '='} {d === 0 ? 'same' : text}
+    </span>
+  );
+}
+
+// Bars: grey = children reached, green = of them came back. Hover for numbers.
+function Bars({ rows, label, best }: { rows: (Totals & { key: string })[]; label: (k: string) => string; best?: string }) {
+  const max = Math.max(1, ...rows.map((r) => r.children));
+  return (
+    <div>
+      <div className="flex items-end gap-[3px] h-28">
+        {rows.map((r) => (
+          <div key={r.key} className="group relative flex-1 h-full flex items-end min-w-0">
+            <div className={`relative w-full rounded-t-[3px] ${r.key === best ? 'bg-amber-200' : 'bg-gray-200'} group-hover:bg-blue-200`}
+              style={{ height: r.children ? `${Math.max(4, (r.children / max) * 100)}%` : '2px' }}>
+              {r.childrenBack > 0 && (
+                <div className="absolute bottom-0 inset-x-0 rounded-t-[3px] bg-green-500" style={{ height: `${(r.childrenBack / r.children) * 100}%` }} />
+              )}
+            </div>
+            <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover:block z-10 whitespace-nowrap rounded-lg bg-gray-900 text-white text-[11px] px-2 py-1 shadow">
+              <b>{label(r.key)}</b> · {r.children} reached · {r.childrenBack} came back{r.children ? ` (${Math.round((r.childrenBack / r.children) * 100)}%)` : ''}
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-between text-[10px] text-gray-400 mt-1">
+        <span>{rows[0] && label(rows[0].key)}</span>
+        <span>{rows.length > 2 && label(rows[Math.floor(rows.length / 2)].key)}</span>
+        <span>{rows.length > 1 && label(rows[rows.length - 1].key)}</span>
+      </div>
+    </div>
+  );
+}
+
+interface ReminderEvent { id: string; index: number; title: string; shownAt: string; openedAt: string | null; openedVia: string | null }
 
 const VIA_LABEL: Record<string, string> = {
   tap: 'Tapped it',
@@ -325,98 +396,348 @@ function NotificationPreview({ reminders }: { reminders: BinkuReminders }) {
 
 function ReminderActivity({ messages }: { messages: { title: string }[] }) {
   const [days, setDays] = useState(30);
+  const [kind, setKind] = useState('all'); // all | comeback | scheduled | m<index>
   const [stats, setStats] = useState<ReminderStats | null>(null);
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState(''); // `query`, once typing stops: what the server searches
+  const [open, setOpen] = useState<string | null>(null);
+  const [who, setWho] = useState<'all' | 'never'>('all');
 
   useEffect(() => {
-    setStats(null);
+    const t = setTimeout(() => setSearch(query.trim()), 350);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  // the numbers stay on screen while they refresh; only the first load shows a spinner
+  const load = () => {
+    setLoading(true);
     setError('');
-    fetch(`/api/dashboard/binku/reminder-stats?days=${days}`, { headers: authHeaders() })
+    fetch(`/api/dashboard/binku/reminder-stats?days=${days}&kind=${kind}&q=${encodeURIComponent(search)}`, { headers: authHeaders(), cache: 'no-store' })
       .then(async (r) => {
         const data = await r.json();
         if (!r.ok) throw new Error(data.message || 'Could not load');
         setStats(data);
+        setUpdatedAt(new Date());
       })
-      .catch((e) => setError(e.message));
-  }, [days]);
+      .catch((e) => setError(e.message))
+      .finally(() => setLoading(false));
+  };
+  useEffect(load, [days, kind, search]);
 
   const pct = (a: number, b: number) => (b ? `${Math.round((a / b) * 100)}%` : '—');
   const tile = 'rounded-xl border border-gray-100 px-4 py-3';
+  const tileLabel = 'text-[10px] font-bold uppercase tracking-widest text-gray-400';
+  const nameOf = (i: number, title?: string | null) =>
+    i >= 50 ? (title || 'Scheduled message') : messages[i]?.title || title || `Message ${i + 1}`;
+  const kids = (n: number) => `${n} ${n === 1 ? 'child' : 'children'}`;
+
+  // filtered here at once while typing; the server's search (all children, not just these 100) follows
+  const list = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const all = stats?.list ?? [];
+    return q ? all.filter((c) => c.child.toLowerCase().includes(q)) : all;
+  }, [stats, query]);
+  const searching = query.trim() !== '' && (query.trim() !== search || loading);
+
+  // the matching part of a username, highlighted
+  const mark = (name: string) => {
+    const q = query.trim();
+    const i = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1;
+    if (i < 0) return name;
+    return <>{name.slice(0, i)}<mark className="bg-yellow-100 text-gray-900 rounded px-0.5">{name.slice(i, i + q.length)}</mark>{name.slice(i + q.length)}</>;
+  };
+
+  const picked = stats?.messages.find((m) => `m${m.index}` === kind);
+  const tabs: [string, string][] = [['all', 'All'], ['comeback', 'Come-back'], ['scheduled', 'Scheduled']];
 
   return (
     <div className="bg-white border border-gray-100 rounded-2xl p-4 shadow-sm space-y-4">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm font-semibold text-gray-700">Sent reminders</p>
           <p className="text-xs text-gray-400">Phones report a reminder the next time the app is opened, so the newest ones can take a while to appear.</p>
         </div>
-        <select value={days} onChange={(e) => setDays(Number(e.target.value))}
-          className="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#004f9f]">
-          <option value={7}>Last 7 days</option>
-          <option value={30}>Last 30 days</option>
-          <option value={90}>Last 90 days</option>
-        </select>
+        <div className="flex items-center gap-2">
+          {updatedAt && <span className="text-[11px] text-gray-400 hidden sm:inline">Updated {updatedAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</span>}
+          <button type="button" onClick={load} disabled={loading} title="Refresh"
+            className="inline-flex items-center gap-1.5 border border-gray-200 rounded-lg px-3 py-2 text-sm font-medium text-[#004f9f] hover:bg-blue-50 disabled:opacity-60">
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <select value={days} onChange={(e) => setDays(Number(e.target.value))}
+            className="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-[#004f9f]">
+            <option value={1}>Today</option>
+            <option value={7}>Last 7 days</option>
+            <option value={30}>Last 30 days</option>
+            <option value={90}>Last 90 days</option>
+          </select>
+        </div>
+      </div>
+
+      {/* what to count: every reminder, only the come-back ones, only the scheduled ones, or one message */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-xl bg-gray-100 p-1">
+          {tabs.map(([k, l]) => (
+            <button key={k} type="button" onClick={() => setKind(k)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition ${kind === k ? 'bg-white text-[#004f9f] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
+              {k === 'scheduled' && '⏰ '}{l}
+            </button>
+          ))}
+        </div>
+        {kind.startsWith('m') && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#004f9f]/10 text-[#004f9f] text-xs font-semibold pl-3 pr-1.5 py-1 max-w-full">
+            <span className="truncate">Only: {picked ? nameOf(picked.index, picked.title) : 'one message'}</span>
+            <button type="button" onClick={() => setKind('all')} title="Show all" className="rounded-full hover:bg-[#004f9f]/15 p-0.5"><X className="w-3.5 h-3.5" /></button>
+          </span>
+        )}
       </div>
 
       {error && <p className="text-xs text-red-600">{error}</p>}
       {!stats && !error && <div className="py-10 flex justify-center"><Loader2 className="w-5 h-5 animate-spin text-gray-400" /></div>}
 
       {stats && (
-        <>
+        <div className={`space-y-4 transition-opacity ${loading ? 'opacity-60' : ''}`}>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            <div className={tile}><p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Shown</p><p className="text-2xl font-semibold text-gray-800">{stats.shown}</p></div>
-            <div className={tile}><p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Child came back</p><p className="text-2xl font-semibold text-green-700">{stats.opened} <span className="text-sm text-gray-400">{pct(stats.opened, stats.shown)}</span></p></div>
-            <div className={tile}><p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Tapped / buttons</p><p className="text-2xl font-semibold text-gray-800">{stats.via.tap + stats.via.rhymes + stats.via.repeat}</p><p className="text-[11px] text-gray-400">🎵 {stats.via.rhymes} · 🎤 {stats.via.repeat}</p></div>
-            <div className={tile}><p className="text-[10px] font-bold uppercase tracking-widest text-gray-400">Came back by self</p><p className="text-2xl font-semibold text-gray-800">{stats.via.returned}</p><p className="text-[11px] text-gray-400">within a day</p></div>
+            <div className={`${tile} bg-blue-50/50`}>
+              <p className={tileLabel}>Children reached</p>
+              <p className="text-2xl font-semibold text-[#004f9f]">{stats.children}<Change now={stats.children} before={stats.previous?.children} /></p>
+              <p className="text-[11px] text-gray-400">{stats.shown} {stats.shown === 1 ? 'reminder' : 'reminders'} shown in all</p>
+            </div>
+            <div className={`${tile} bg-green-50/50`}>
+              <p className={tileLabel}>Children who came back</p>
+              <p className="text-2xl font-semibold text-green-700">{stats.childrenBack} <span className="text-sm text-gray-400">{pct(stats.childrenBack, stats.children)}</span>
+                {stats.previous && stats.previous.children > 0 && stats.children > 0 && (
+                  <Change now={(stats.childrenBack / stats.children) * 100} before={(stats.previous.childrenBack / stats.previous.children) * 100} points />
+                )}
+              </p>
+              <p className="text-[11px] text-gray-400">{stats.opened} of {stats.shown} reminders worked</p>
+            </div>
+            <div className={tile}>
+              <p className={tileLabel}>Tapped the reminder</p>
+              <p className="text-2xl font-semibold text-gray-800">{stats.via.tap + stats.via.rhymes + stats.via.repeat}<Change now={stats.via.tap + stats.via.rhymes + stats.via.repeat} before={stats.previous?.tapped} /></p>
+              <p className="text-[11px] text-gray-400">🎵 {stats.via.rhymes} · 🎤 {stats.via.repeat} · plain {stats.via.tap}</p>
+            </div>
+            <div className={tile}>
+              <p className={tileLabel}>Came back by self</p>
+              <p className="text-2xl font-semibold text-gray-800">{stats.via.returned}<Change now={stats.via.returned} before={stats.previous?.self} /></p>
+              <p className="text-[11px] text-gray-400">within a day, without tapping</p>
+            </div>
+          </div>
+
+
+          {stats.previous && (
+            <p className="text-[11px] text-gray-400 -mt-2">↑ ↓ against the {stats.days === 1 ? 'day' : `${stats.days} days`} before.</p>
+          )}
+
+          {(() => {
+            // the hour that brings the most children back (at least 3 children reached at that hour)
+            const hours = stats.hours ?? [];
+            const fair = hours.filter((h) => h.children >= 3);
+            const best = fair.length ? fair.reduce((a, b) => (b.childrenBack / b.children > a.childrenBack / a.children ? b : a)) : null;
+            const busiest = hours.reduce<typeof hours[number] | null>((a, b) => (!a || b.children > a.children ? b : a), null);
+            const daily = stats.daily ?? [];
+            return (
+              <div className="grid lg:grid-cols-2 gap-3">
+                {daily.length > 1 && (
+                  <div className={tile}>
+                    <div className="flex items-center justify-between mb-2">
+                      <p className={tileLabel}>Day by day</p>
+                      <span className="text-[10px] text-gray-400 flex items-center gap-2">
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-gray-300" />reached</span>
+                        <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-sm bg-green-500" />came back</span>
+                      </span>
+                    </div>
+                    <Bars rows={daily.map((d) => ({ ...d, key: d.date }))}
+                      label={(k) => new Date(`${k}T00:00:00`).toLocaleDateString([], { day: 'numeric', month: 'short' })} />
+                  </div>
+                )}
+                <div className={`${tile} ${daily.length > 1 ? '' : 'lg:col-span-2'}`}>
+                  <div className="flex items-center justify-between mb-2">
+                    <p className={tileLabel}>Best time to send</p>
+                    <span className="text-[10px] text-gray-400">by the hour the reminder was shown (India time)</span>
+                  </div>
+                  <Bars rows={hours.map((h) => ({ ...h, key: String(h.hour) }))} label={(k) => hourLabel(Number(k))} best={best ? String(best.hour) : undefined} />
+                  <p className="text-xs text-gray-600 mt-2">
+                    {best ? (
+                      <>⭐ Best: <b>{hourLabel(best.hour)} – {hourLabel((best.hour + 1) % 24)}</b>, {Math.round((best.childrenBack / best.children) * 100)}% of {best.children} children came back.</>
+                    ) : (
+                      <span className="text-gray-400">Not enough reminders yet to tell the best hour (needs 3+ children at an hour).</span>
+                    )}
+                    {busiest && busiest.children > 0 && <span className="text-gray-400"> Most sent at {hourLabel(busiest.hour)}.</span>}
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-1 rounded-xl border border-gray-100 px-4 py-3">
+            <span className="text-sm text-gray-700">⏱ Children came back in <b className="text-[#004f9f]">{minutesLabel(stats.backMinutes)}</b> <span className="text-gray-400 text-xs">(typical, after seeing the reminder)</span></span>
+            {(stats.neverCount ?? 0) > 0 && (
+              <button type="button" onClick={() => setWho('never')} className="text-sm text-red-600 hover:underline">
+                😴 {stats.neverCount} {stats.neverCount === 1 ? 'child' : 'children'} never came back after 2+ reminders →
+              </button>
+            )}
           </div>
 
           {stats.messages.length > 0 && (
             <div>
-              <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-1.5">By message</p>
-              <div className="divide-y divide-gray-100 rounded-xl border border-gray-100">
-                {stats.messages.map((m) => (
-                  <div key={m.index} className="flex items-center gap-3 px-3 py-2 text-sm">
-                    <span className="text-xs font-bold text-gray-400 w-4">{m.index >= 50 ? '⏰' : m.index + 1}</span>
-                    <span className="flex-1 truncate text-gray-700">{m.index >= 50 ? 'Scheduled message' : messages[m.index]?.title ?? `Message ${m.index + 1}`}</span>
-                    <span className="text-gray-500 text-xs">shown {m.shown}</span>
-                    <span className="text-green-700 text-xs font-semibold w-24 text-right">came back {pct(m.opened, m.shown)}</span>
-                  </div>
-                ))}
+              <p className={`${tileLabel} mb-1.5`}>By message <span className="normal-case tracking-normal font-normal">· tap one to see only it</span></p>
+              <div className="divide-y divide-gray-100 rounded-xl border border-gray-100 overflow-hidden">
+                {stats.messages.map((m) => {
+                  const on = kind === `m${m.index}`;
+                  const rate = m.children ? m.childrenBack / m.children : 0;
+                  return (
+                    <button key={m.index} type="button" onClick={() => setKind(on ? 'all' : `m${m.index}`)}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 text-sm text-left transition ${on ? 'bg-blue-50' : 'hover:bg-gray-50'}`}>
+                      <span className={`w-6 h-6 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 ${m.scheduled ? 'bg-amber-50' : 'bg-gray-100 text-gray-500'}`}>
+                        {m.scheduled ? '⏰' : m.index + 1}
+                      </span>
+                      <span className="flex-1 min-w-0">
+                        <span className="block truncate text-gray-700">{nameOf(m.index, m.title)}</span>
+                        <span className="block text-[11px] text-gray-400">
+                          {m.scheduled ? 'Scheduled' : 'Come-back'} · {kids(m.children)} · {m.shown} shown
+                          {stats.backMinutesOf?.[m.index] != null && <> · back in ~{minutesLabel(stats.backMinutesOf[m.index])}</>}
+                        </span>
+                      </span>
+                      <div className="hidden sm:block w-24 h-1.5 rounded-full bg-gray-100 overflow-hidden">
+                        <div className="h-full bg-green-500 rounded-full" style={{ width: `${Math.round(rate * 100)}%` }} />
+                      </div>
+                      <span className="text-right w-28 shrink-0">
+                        <span className="block text-green-700 text-xs font-semibold">{m.childrenBack} came back</span>
+                        <span className="block text-[11px] text-gray-400">{pct(m.childrenBack, m.children)} of children</span>
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
           )}
 
           <div>
-            <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 mb-1.5">Latest</p>
-            {stats.recent.length === 0 ? (
-              <p className="text-xs text-gray-400 py-4 text-center">No reminders reported yet.</p>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex rounded-lg bg-gray-100 p-0.5">
+                <button type="button" onClick={() => setWho('all')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${who === 'all' ? 'bg-white text-[#004f9f] shadow-sm' : 'text-gray-500'}`}>All children</button>
+                <button type="button" onClick={() => setWho('never')}
+                  className={`px-2.5 py-1 rounded-md text-xs font-semibold ${who === 'never' ? 'bg-white text-red-600 shadow-sm' : 'text-gray-500'}`}>
+                  😴 Never came back{stats.neverCount ? ` (${stats.neverCount})` : ''}
+                </button>
+              </div>
+              <p className={tileLabel}>
+                {' '}
+                <span className="normal-case tracking-normal font-normal">
+                  {who === 'never'
+                    ? 'got 2+ reminders, opened none'
+                    : query.trim() && !searching ? `${stats.matched} found for “${query.trim()}”` : 'newest first, tap one to see their reminders'}
+                </span>
+              </p>
+              </div>
+              <label className="relative w-full sm:w-64">
+                <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search a child by username"
+                  onKeyDown={(e) => { if (e.key === 'Escape') setQuery(''); }}
+                  className="w-full border border-gray-200 rounded-lg pl-9 pr-9 py-2 text-sm focus:outline-none focus:border-[#004f9f] focus:ring-2 focus:ring-[#004f9f]/10" />
+                {searching ? (
+                  <Loader2 className="w-4 h-4 text-gray-400 animate-spin absolute right-3 top-1/2 -translate-y-1/2" />
+                ) : query && (
+                  <button type="button" onClick={() => setQuery('')} title="Clear"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-600">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </label>
+            </div>
+            {who === 'never' ? (
+              (stats.never ?? []).length === 0 ? (
+                <p className="text-xs text-gray-400 py-6 text-center rounded-xl border border-dashed border-gray-200">
+                  {query.trim() ? 'No such child here.' : '🎉 Every child who got 2+ reminders came back at least once.'}
+                </p>
+              ) : (
+                <div className="rounded-xl border border-red-100 divide-y divide-gray-100 overflow-hidden">
+                  {(stats.never ?? []).map((c) => (
+                    <div key={c.id} className="flex items-center gap-3 px-3 py-2.5">
+                      <span className="w-8 h-8 rounded-full bg-red-50 text-red-500 text-sm font-bold flex items-center justify-center shrink-0">{c.child.charAt(0).toUpperCase()}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold text-gray-800 truncate">{mark(c.child)}</span>
+                        <span className="block text-xs text-gray-400">Last reminder {fmt(c.lastShownAt)}</span>
+                      </span>
+                      <span className="text-[11px] font-semibold rounded-full bg-red-50 text-red-600 px-2 py-0.5 shrink-0">{c.shown} reminders, none opened</span>
+                    </div>
+                  ))}
+                  {(stats.neverCount ?? 0) > (stats.never ?? []).length && (
+                    <p className="text-[11px] text-gray-400 py-2 text-center">+ {(stats.neverCount ?? 0) - (stats.never ?? []).length} more: search a name to find them.</p>
+                  )}
+                </div>
+              )
+            ) : list.length === 0 ? (
+              <p className="text-xs text-gray-400 py-6 text-center rounded-xl border border-dashed border-gray-200">
+                {query.trim()
+                  ? (searching ? 'Searching…' : <>No child named “{query.trim()}” got a reminder{kind === 'all' ? '' : ' of this kind'} in this time.</>)
+                  : 'No reminders reported yet.'}
+              </p>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-gray-100">
-                <table className="w-full text-sm">
-                  <thead className="bg-gray-50 text-[10px] uppercase tracking-widest text-gray-400">
-                    <tr><th className="text-left px-3 py-2">Child</th><th className="text-left px-3 py-2">Reminder</th><th className="text-left px-3 py-2">Shown</th><th className="text-left px-3 py-2">Result</th></tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {stats.recent.map((r) => (
-                      <tr key={r.id}>
-                        <td className="px-3 py-2 text-gray-700">{r.child}</td>
-                        <td className="px-3 py-2 text-gray-500 max-w-xs truncate">{r.index >= 50 ? '⏰' : `${r.index + 1}.`} {r.title}</td>
-                        <td className="px-3 py-2 text-gray-500 whitespace-nowrap">{fmt(r.shownAt)}</td>
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          {r.openedVia ? (
-                            <span className="text-green-700">{VIA_LABEL[r.openedVia] ?? r.openedVia} · {fmt(r.openedAt)}</span>
-                          ) : (
-                            <span className="text-gray-400">Not yet</span>
+              <div className="rounded-xl border border-gray-100 divide-y divide-gray-100 overflow-hidden">
+                {list.map((c) => {
+                  const last = c.events[0];
+                  const isOpen = open === c.id;
+                  return (
+                    <div key={c.id}>
+                      <button type="button" onClick={() => setOpen(isOpen ? null : c.id)}
+                        className={`w-full flex items-center gap-3 px-3 py-2.5 text-left hover:bg-gray-50 ${isOpen ? 'bg-gray-50' : ''}`}>
+                        <span className={`w-8 h-8 rounded-full text-sm font-bold flex items-center justify-center shrink-0 ${c.opened ? 'bg-green-100 text-green-700' : 'bg-[#004f9f]/10 text-[#004f9f]'}`}>
+                          {c.child.charAt(0).toUpperCase()}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-sm font-semibold text-gray-800 truncate">{mark(c.child)}</span>
+                          <span className="block text-xs text-gray-400 truncate">
+                            Last: {last ? nameOf(last.index, last.title) : '—'} · {fmt(c.lastShownAt)}
+                          </span>
+                        </span>
+                        <span className="hidden sm:flex items-center gap-1.5 shrink-0">
+                          <span className="text-[11px] font-semibold rounded-full bg-gray-100 text-gray-600 px-2 py-0.5">{c.shown} shown</span>
+                          <span className={`text-[11px] font-semibold rounded-full px-2 py-0.5 ${c.opened ? 'bg-green-50 text-green-700' : 'bg-gray-50 text-gray-400'}`}>
+                            {c.opened ? `came back ${c.opened}×` : 'not back yet'}
+                          </span>
+                        </span>
+                        <ChevronDown className={`w-4 h-4 text-gray-400 shrink-0 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+                      </button>
+                      {isOpen && (
+                        <ol className="bg-gray-50/60 px-4 pb-3 pt-1 space-y-2">
+                          {c.events.map((r) => (
+                            <li key={r.id} className="flex items-start gap-3 text-sm">
+                              <span className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${r.openedVia ? 'bg-green-500' : 'bg-gray-300'}`} />
+                              <span className="min-w-0 flex-1">
+                                <span className="block text-gray-700 truncate">{r.index >= 50 ? '⏰ ' : `${r.index + 1}. `}{r.title}</span>
+                                <span className="block text-[11px] text-gray-400">Shown {fmt(r.shownAt)}</span>
+                              </span>
+                              {r.openedVia ? (
+                                <span className="text-xs text-green-700 font-medium text-right whitespace-nowrap">
+                                  {VIA_LABEL[r.openedVia] ?? r.openedVia}<span className="block text-[11px] text-gray-400 font-normal">{fmt(r.openedAt)}</span>
+                                </span>
+                              ) : (
+                                <span className="text-xs text-gray-400 whitespace-nowrap">Not yet</span>
+                              )}
+                            </li>
+                          ))}
+                          {c.shown > c.events.length && (
+                            <li className="text-[11px] text-gray-400 pl-5">+ {c.shown - c.events.length} older</li>
                           )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                        </ol>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
+            {who === 'all' && stats.more > 0 && !query && (
+              <p className="text-[11px] text-gray-400 mt-1.5 text-center">Showing the 100 children reminded most recently, {stats.more} more: search a name to find them.</p>
+            )}
           </div>
-        </>
+        </div>
       )}
     </div>
   );

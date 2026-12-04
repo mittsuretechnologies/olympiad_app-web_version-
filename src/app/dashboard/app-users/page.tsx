@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import useSWR from 'swr';
 import { fetcher, authFetch } from '@/lib/swr';
+import { Pager, usePaged } from '@/components/Pager';
 import {
   Smartphone, Loader2, Search, Download,
   Users, GraduationCap, Eye, Filter, X, Ban, ShieldCheck
@@ -106,6 +107,8 @@ export default function AppUsersPage() {
       return true;
     });
   }, [users, filterRole, filterDateFrom, filterDateTo, search]);
+  // Draw one page of rows at a time (see components/Pager).
+  const paged = usePaged(filtered);
 
   const studentCount = filtered.filter(u => u.olympiadId).length;
   const schoolCount = filtered.filter(u => u.accountType === 'SCHOOL').length;
@@ -244,9 +247,9 @@ export default function AppUsersPage() {
                 <tr><td colSpan={7} className="py-16 text-center text-gray-400 text-sm">
                   {users.length === 0 ? 'No app users yet.' : 'No records match your filters.'}
                 </td></tr>
-              ) : filtered.map((u, idx) => (
+              ) : paged.pageItems.map((u, idx) => (
                 <tr key={u.id} className={`border-b border-gray-100 hover:bg-blue-50/30 transition-colors ${idx % 2 === 0 ? 'bg-white' : 'bg-gray-50/40'}`}>
-                  <td className="px-4 py-2.5 text-gray-400 text-xs">{idx + 1}</td>
+                  <td className="px-4 py-2.5 text-gray-400 text-xs">{paged.offset + idx + 1}</td>
                   <td className="px-4 py-2.5 font-mono text-xs">
                     {u.olympiadId
                       ? <span className="font-semibold text-amber-700">{u.olympiadId}</span>
@@ -289,6 +292,7 @@ export default function AppUsersPage() {
             </tbody>
           </table>
         </div>
+        <Pager {...paged} className="border-t border-gray-100" />
         {!loading && users.length > 0 && (
           <div className="px-5 py-2.5 border-t border-gray-100 flex justify-between items-center text-xs text-gray-400">
             <span>Showing <span className="font-semibold text-gray-600">{filtered.length}</span> of <span className="font-semibold text-gray-600">{users.length}</span> users</span>
