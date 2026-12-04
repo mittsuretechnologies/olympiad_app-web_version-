@@ -8,7 +8,7 @@ export const dynamic = 'force-dynamic';
 // compose form: how many active schools there are, the states they are in
 // (with a count each), and up to 15 schools matching q.
 export async function GET(request: Request) {
-  const { error } = await requireAdmin(request, 'schools.view');
+  const { error } = await requireAdmin(request, 'schoolNotifications');
   if (error) return error;
   try {
     const q = (new URL(request.url).searchParams.get('q') || '').trim();

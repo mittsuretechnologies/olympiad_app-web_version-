@@ -657,7 +657,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             )}
 
             {/* School Notifications — a message to schools' School Panel bell. */}
-            {canSee('schools') && (
+            {canSeeAdmin('schoolNotifications') && (
               <Link href="/dashboard/school-notifications"
                 className={`flex items-center gap-3 px-4 py-2.5 rounded-xl transition-all duration-200 ${pathname.startsWith('/dashboard/school-notifications') ? 'bg-[#009846] text-white font-semibold shadow-md' : 'bg-white/10 text-white font-semibold shadow-md border border-white/10 hover:bg-white/20'}`}>
                 <Bell size={20} />

@@ -95,6 +95,20 @@ export interface RejectedFollowUpRow {
   due: boolean;
 }
 
+/** Another Olympiad video by the same student (any status), for the drawer. */
+export interface StudentOtherVideo {
+  videoId: string;
+  videoUrl: string;
+  thumbnailUrl: string | null;
+  category: string | null;
+  subCategory: string | null;
+  caption: string | null;
+  status: string;
+  rejectionReason: string | null;
+  uploadedAt: string;
+  bySchool: boolean;
+}
+
 export interface FollowUpNote {
   id: string;
   kind: 'CONTACT' | 'NOTE' | 'CLOSED' | 'REOPENED';

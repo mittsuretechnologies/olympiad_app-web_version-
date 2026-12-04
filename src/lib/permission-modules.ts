@@ -11,16 +11,17 @@ export type PermissionRole = 'MASTER_ADMIN' | 'EVALUATOR' | 'MODERATOR';
 export interface PermissionSubItem { key: string; label: string; adminOnly?: boolean; }
 export interface PermissionModule { key: string; label: string; subItems: PermissionSubItem[]; adminOnly?: boolean; }
 
+// Same order as the dashboard sidebar, so Permission Control reads top to
+// bottom like the menu it controls. Keep it in step when the sidebar changes.
 export const PERMISSION_MODULES: PermissionModule[] = [
   { key: 'overview', label: 'Dashboard Overview', subItems: [], adminOnly: true },
   { key: 'schools', label: 'Schools', subItems: [{ key: 'schools.register', label: 'Register School' }, { key: 'schools.bulk', label: 'Bulk Upload' }, { key: 'schools.view', label: 'View / Edit Schools' }, { key: 'schools.attendance', label: 'Attendance Reports', adminOnly: true }, { key: 'schools.examDateRequests', label: 'Exam Date Requests', adminOnly: true }, { key: 'schools.sheetReceivedDates', label: 'Sheet Received Dates', adminOnly: true }] },
-  { key: 'moderation', label: 'Moderation', subItems: [{ key: 'moderation.pending', label: 'Pending Approvals' }, { key: 'moderation.reported', label: 'Reported Videos' }, { key: 'moderation.rejectedFollowUp', label: 'Rejected Follow-up' }, { key: 'moderation.moderators', label: 'Create Moderator' }] },
-  { key: 'support', label: 'Support', subItems: [] },
+  { key: 'credentials', label: 'Credentials', subItems: [{ key: 'credentials.schools', label: 'School Credentials' }, { key: 'credentials.students', label: 'Student Credentials' }, { key: 'credentials.uploaders', label: 'Uploader Credentials' }, { key: 'credentials.reviewers', label: 'Reviewer Credentials' }, { key: 'credentials.masterReviewers', label: 'Master Reviewer Credentials' }, { key: 'credentials.evaluators', label: 'Evaluator Credentials' }] },
   { key: 'uploaders', label: 'Uploaders', subItems: [{ key: 'uploaders.register', label: 'Register Uploader' }, { key: 'uploaders.view', label: 'View / Manage Uploaders' }] },
-  { key: 'credentials', label: 'Credentials', subItems: [{ key: 'credentials.schools', label: 'School Credentials' }, { key: 'credentials.uploaders', label: 'Uploader Credentials' }, { key: 'credentials.students', label: 'Student Credentials' }, { key: 'credentials.reviewers', label: 'Reviewer Credentials' }, { key: 'credentials.masterReviewers', label: 'Master Reviewer Credentials' }, { key: 'credentials.evaluators', label: 'Evaluator Credentials' }] },
+  { key: 'moderation', label: 'Moderation', subItems: [{ key: 'moderation.pending', label: 'Pending Approvals' }, { key: 'moderation.reported', label: 'Reported Videos' }, { key: 'moderation.rejectedFollowUp', label: 'Rejected Follow-up' }, { key: 'moderation.moderators', label: 'Create Moderator' }] },
   { key: 'evaluator', label: 'Evaluator', subItems: [{ key: 'evaluator.manage', label: 'Manage Evaluators' }, { key: 'evaluator.content', label: 'Evaluate Content' }, { key: 'evaluator.history', label: 'Evaluation History' }, { key: 'evaluator.holds', label: 'Held Videos', adminOnly: true }] },
-  { key: 'reports', label: 'Reports', subItems: [{ key: 'reports.students', label: 'Student Report' }, { key: 'reports.olympiad', label: 'Olympiad Completions' }, { key: 'reports.evaluation-progress', label: 'Evaluation Progress' }, { key: 'reports.schools', label: 'School Report' }, { key: 'reports.appusers', label: 'App Users' }, { key: 'reports.student-activity', label: 'User Activity', adminOnly: true }, { key: 'reports.app-tabs', label: 'App Tab Activity', adminOnly: true }, { key: 'reports.hashtag', label: 'Hashtag Campaign' }] },
   { key: 'result', label: 'Result', subItems: [], adminOnly: true },
+  { key: 'reports', label: 'Reports', subItems: [{ key: 'reports.students', label: 'Student Report' }, { key: 'reports.olympiad', label: 'Olympiad Completions' }, { key: 'reports.evaluation-progress', label: 'Evaluation Progress' }, { key: 'reports.schools', label: 'School Report' }, { key: 'reports.appusers', label: 'App Users' }, { key: 'reports.student-activity', label: 'User Activity', adminOnly: true }, { key: 'reports.app-tabs', label: 'App Tab Activity', adminOnly: true }, { key: 'reports.hashtag', label: 'Hashtag Campaign' }] },
   { key: 'banners', label: 'Banners', subItems: [], adminOnly: true },
   { key: 'appCarousel', label: 'App Carousel', subItems: [], adminOnly: true },
   { key: 'appTheme', label: 'App Theme & Festivals', subItems: [], adminOnly: true },
@@ -35,6 +36,8 @@ export const PERMISSION_MODULES: PermissionModule[] = [
   { key: 'agreements', label: 'Agreements', subItems: [], adminOnly: true },
   { key: 'generalSchools', label: 'General Schools', subItems: [], adminOnly: true },
   { key: 'infringement', label: 'Report Infringement', subItems: [], adminOnly: true },
+  { key: 'support', label: 'Support', subItems: [] },
+  { key: 'schoolNotifications', label: 'School Notifications', subItems: [], adminOnly: true },
 ];
 
 export function modulesForRole(role: PermissionRole): PermissionModule[] {
