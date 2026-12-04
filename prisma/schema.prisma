@@ -1883,3 +1883,108 @@ model BinkuLearnTopic {
   @@index([isActive, sortOrder])
   @@schema("public")
 }
+
+// A shared-video link opened in a phone's browser (the person didn't have the
+// app, or it didn't open). On the app's first launch after installing, it asks
+// /api/app/deferred-link, which matches the tap by IP address + platform within
+// a short window and hands back the video, so the new user lands on that qlip.
+// iOS has no Play-style install referrer, so this is its only way; Android
+// uses it as a fallback. Rows are claimed once and are only useful for hours.
+model ShareLinkClick {
+  id        String    @id @default(uuid())
+  videoId   String
+  ip        String
+  platform  String    // "android" | "ios"
+  userAgent String?
+  createdAt DateTime  @default(now())
+  claimedAt DateTime?
+
+  @@index([ip, createdAt])
+  @@schema("public")
+}
+
+// Follow-up on a rejected Olympiad video (dashboard → Moderation → Rejected
+// Follow-up): staff call the student, or the school that uploaded it, so a
+// corrected video gets uploaded. The list itself comes from Video (status
+// REJECTED, isEvaluation); this row is created the first time someone logs a
+// call or a remark. Table from
+// prisma/manual-migrations/2026-12-01-rejected-video-follow-up.sql.
+model RejectedVideoFollowUp {
+  id                String                      @id @default(uuid())
+  videoId           String                      @unique
+  status            String                      @default("OPEN") // OPEN | CLOSED
+  // Why it was closed: REUPLOADED | NOT_INTERESTED | UNREACHABLE | OTHER
+  closeOutcome      String?
+  attempts          Int                         @default(0) // calls / messages logged
+  lastContactAt     DateTime?
+  lastContactResult String?   // see CONTACT_RESULTS in lib/rejectedFollowUp.ts
+  nextFollowUpAt    DateTime? // a call-back the family / school asked for
+  closedAt          DateTime?
+  closedById        String?
+  closedByName      String?
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  video             Video                       @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  notes             RejectedVideoFollowUpNote[]
+
+  @@index([status])
+  @@schema("public")
+}
+
+// Timeline of a follow-up: every call logged, remark added, close / reopen.
+model RejectedVideoFollowUpNote {
+  id            String                @id @default(uuid())
+  followUpId    String
+  kind          String                // CONTACT | NOTE | CLOSED | REOPENED
+  contactResult String?
+  remark        String?
+  authorId      String
+  authorRole    String
+  authorName    String?
+  createdAt     DateTime              @default(now())
+  followUp      RejectedVideoFollowUp @relation(fields: [followUpId], references: [id], onDelete: Cascade)
+
+  @@index([followUpId, createdAt])
+  @@schema("public")
+}
+
+// Evaluation hold: an evaluator who can't decide the marks for a video puts it
+// on HOLD with a remark. Management discusses it (dashboard → Evaluator → Held
+// Videos), then either scores it or sends a message back to the evaluator.
+// One row per video; holding it again later reopens the same row.
+// Tables from prisma/manual-migrations/2026-12-02-evaluation-hold.sql.
+model EvaluationHold {
+  id             String               @id @default(uuid())
+  videoId        String               @unique
+  status         String               @default("OPEN") // OPEN | RETURNED | RESOLVED (see lib/evaluationHold.ts)
+  reason         String
+  heldById       String               // TalentEvaluator.id
+  heldByName     String?
+  resolvedAt     DateTime?
+  resolvedById   String?
+  resolvedByName String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+  video          Video                @relation(fields: [videoId], references: [id], onDelete: Cascade)
+  notes          EvaluationHoldNote[]
+
+  @@index([status])
+  @@schema("public")
+}
+
+// Timeline of a hold. HOLD = evaluator's remark, RETURNED = management's
+// message for the evaluator, RESOLVED = the video was scored.
+model EvaluationHoldNote {
+  id         String         @id @default(uuid())
+  holdId     String
+  kind       String
+  message    String?
+  authorId   String
+  authorRole String
+  authorName String?
+  createdAt  DateTime       @default(now())
+  hold       EvaluationHold @relation(fields: [holdId], references: [id], onDelete: Cascade)
+
+  @@index([holdId, createdAt])
+  @@schema("public")
+}

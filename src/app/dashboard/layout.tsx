@@ -52,6 +52,8 @@ import {
   BookOpen,
   Palette,
   Coins,
+  LayoutGrid,
+  Megaphone,
   PawPrint,
 } from 'lucide-react';
 
